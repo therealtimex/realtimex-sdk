@@ -44,9 +44,34 @@ jobs:
           go-version: '1.26.x'
           check-latest: true
 
+      # cli-printing-press v4.20.1 (and every later release) pins
+      # github.com/enetx/surf v1.0.199, which needs github.com/enetx/http3
+      # v1.0.7. That module was removed from GitHub and from the Go module
+      # proxy on 2026-11-28, so `go install ...@v4.20.1` can't resolve it.
+      # Build the same release from the proxy's source with the current surf,
+      # which no longer uses http3. surf needs Go 1.27; GOTOOLCHAIN=auto
+      # fetches it for this build only (the CLI below still builds with 1.26).
       - name: Install cli-printing-press
         working-directory: .
-        run: go install github.com/mvanhorn/cli-printing-press/v4/cmd/cli-printing-press@v4.20.1
+        env:
+          CPP_VERSION: v4.20.1
+          SURF_VERSION: v1.0.256
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          SRC="${RUNNER_TEMP}/cli-printing-press"
+          mkdir -p "${SRC}"
+          curl -fsSL "https://proxy.golang.org/github.com/mvanhorn/cli-printing-press/v4/@v/${CPP_VERSION}.zip" -o "${SRC}.zip"
+          unzip -q "${SRC}.zip" -d "${SRC}"
+          cd "${SRC}/github.com/mvanhorn/cli-printing-press/v4@${CPP_VERSION}"
+          chmod -R u+w .
+          for module in http3 http2 http g iter surf; do
+            go mod edit -droprequire="github.com/enetx/${module}"
+          done
+          GOFLAGS=-mod=mod go get "github.com/enetx/surf@${SURF_VERSION}"
+          GOFLAGS=-mod=mod go mod tidy
+          go build -o "$(go env GOPATH)/bin/cli-printing-press" ./cmd/cli-printing-press
+          "$(go env GOPATH)/bin/cli-printing-press" --help > /dev/null
 
       - name: Apply workflow inputs
         working-directory: .
