@@ -1064,6 +1064,97 @@ $2`
   run('gofmt', ['-w', clientPath, helperPath]);
 }
 
+// rtgit #3636: an answer the server marks `Cache-Control: no-store` (or
+// no-cache) is never kept in the response cache. pp-cli kept every GET answer
+// for 5 minutes and ignored the header, so a send status read again after
+// the send settled still said "unknown", and live state (wakes, peers, human
+// requests) read stale. The answer itself is used as usual; a copy already
+// stored for the same request is removed.
+export const NO_STORE_HELPER_FILE = 'no_store.go';
+export const NO_STORE_HELPER_SOURCE = `// Added by realtimex-sdk scripts/build-pp-cli-packages.mjs (rtgit #3636).
+
+package client
+
+import (
+\t"net/http"
+\t"os"
+\t"path/filepath"
+\t"strings"
+\t"sync"
+)
+
+// noStoreKeys holds the cache keys of GET answers that must not be stored.
+var noStoreKeys sync.Map
+
+// responseForbidsStore reports whether Cache-Control says not to keep the answer.
+func responseForbidsStore(header http.Header) bool {
+\tfor _, value := range header.Values("Cache-Control") {
+\t\tfor _, directive := range strings.Split(value, ",") {
+\t\t\tswitch strings.ToLower(strings.TrimSpace(directive)) {
+\t\t\tcase "no-store", "no-cache":
+\t\t\t\treturn true
+\t\t\t}
+\t\t}
+\t}
+\treturn false
+}
+
+// forgetCached removes a stored copy of this request's answer and keeps it
+// from being stored again by this process.
+func (c *Client) forgetCached(path string, params map[string]string) {
+\tkey := c.cacheKey(path, params)
+\tnoStoreKeys.Store(key, true)
+\tif c.cacheDir != "" {
+\t\t_ = os.Remove(filepath.Join(c.cacheDir, key+".json"))
+\t}
+}
+
+// storeForbidden reports whether this request's answer must not be stored.
+func (c *Client) storeForbidden(path string, params map[string]string) bool {
+\t_, found := noStoreKeys.Load(c.cacheKey(path, params))
+\treturn found
+}
+`;
+
+function patchCliNoStoreResponses(sourceDir) {
+  const clientDir = path.join(sourceDir, 'internal', 'client');
+  const clientPath = path.join(clientDir, 'client.go');
+
+  const responsePatched = replaceInFile(
+    clientPath,
+    /(\n\t\tif resp\.StatusCode < 400 \{\n)/,
+    `$1\t\t\tif method == http.MethodGet && responseForbidsStore(resp.Header) {
+\t\t\t\tc.forgetCached(path, params)
+\t\t\t}
+`
+  );
+  const writePatched = replaceInFile(
+    clientPath,
+    /(\nfunc \(c \*Client\) writeCache\(path string, params map\[string\]string, data json\.RawMessage\) \{\n)/,
+    `$1\tif c.storeForbidden(path, params) {
+\t\treturn
+\t}
+`
+  );
+
+  if (!responsePatched || !writePatched) {
+    const missed = [
+      [responsePatched, 'response header check'],
+      [writePatched, 'cache write'],
+    ]
+      .filter(([matched]) => !matched)
+      .map(([, label]) => label)
+      .join(', ');
+    throw new Error(
+      `Generated CLI no-store patch did not match the Printing Press output: ${missed}.`
+    );
+  }
+
+  const helperPath = path.join(clientDir, NO_STORE_HELPER_FILE);
+  fs.writeFileSync(helperPath, NO_STORE_HELPER_SOURCE);
+  run('gofmt', ['-w', clientPath, helperPath]);
+}
+
 function ensureSourceProject() {
   run('node', [
     path.join(REPO_ROOT, 'scripts', 'generate-skill.mjs'),
@@ -1081,6 +1172,7 @@ function ensureSourceProject() {
   patchCliDelegateContracts(SOURCE_DIR);
   patchCliRetryAfterAndForbidden(SOURCE_DIR);
   patchCliIdempotentRetries(SOURCE_DIR);
+  patchCliNoStoreResponses(SOURCE_DIR);
   run('go', ['get', GO_KEYRING_PACKAGE], { cwd: SOURCE_DIR });
   run('go', ['mod', 'tidy'], { cwd: SOURCE_DIR });
 }
@@ -1347,6 +1439,7 @@ export {
   patchCliCredentialReference,
   patchCliDelegateContracts,
   patchCliIdempotentRetries,
+  patchCliNoStoreResponses,
   patchCliRetryAfterAndForbidden,
   patchCliTerminalSessionAuth,
 };

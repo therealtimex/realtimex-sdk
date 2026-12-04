@@ -10,6 +10,8 @@ import {
   FORBIDDEN_HELPER_SOURCE,
   IDEMPOTENCY_HELPER_FILE,
   IDEMPOTENCY_HELPER_SOURCE,
+  NO_STORE_HELPER_FILE,
+  NO_STORE_HELPER_SOURCE,
   RATE_LIMIT_HELPER_FILE,
   RATE_LIMIT_HELPER_SOURCE,
   RATE_LIMIT_MAX_RETRIES,
@@ -19,6 +21,7 @@ import {
   patchCliCredentialReference,
   patchCliDelegateContracts,
   patchCliIdempotentRetries,
+  patchCliNoStoreResponses,
   patchCliRetryAfterAndForbidden,
   patchCliTerminalSessionAuth,
 } from './build-pp-cli-packages.mjs';
@@ -997,6 +1000,231 @@ func TestRetriedWarning(t *testing.T) {
 `
     );
     execFileSync('go', ['test', './...'], { cwd: sourceDir, stdio: 'pipe', env: { ...process.env, GOFLAGS: '-mod=mod' } });
+  } finally {
+    fs.rmSync(sourceDir, { recursive: true, force: true });
+  }
+});
+
+// rtgit #3636: a compilable slice of the generated client's cache path: the
+// GET read, the success branch of the request loop and the cache write.
+function writeNoStoreFixture(sourceDir) {
+  const clientDir = path.join(sourceDir, 'internal', 'client');
+  fs.mkdirSync(clientDir, { recursive: true });
+  fs.writeFileSync(path.join(sourceDir, 'go.mod'), 'module example.com/ppcli\n\ngo 1.22\n');
+  fs.writeFileSync(
+    path.join(clientDir, 'client.go'),
+    `package client
+
+import (
+\t"context"
+\t"crypto/sha256"
+\t"encoding/hex"
+\t"encoding/json"
+\t"fmt"
+\t"io"
+\t"net/http"
+\t"os"
+\t"path/filepath"
+\t"sort"
+\t"time"
+)
+
+type Client struct {
+\tBaseURL    string
+\tHTTPClient *http.Client
+\tcacheDir   string
+}
+
+func (c *Client) GetWithHeaders(ctx context.Context, path string, params map[string]string, headers map[string]string) (json.RawMessage, error) {
+\tif cached, ok := c.readCache(path, params); ok {
+\t\treturn cached, nil
+\t}
+\tresult, _, err := c.do(ctx, "GET", path, params, nil, headers)
+\tif err == nil {
+\t\tc.writeCache(path, params, result)
+\t}
+\treturn result, err
+}
+
+func (c *Client) cacheKey(path string, params map[string]string) string {
+\tkeys := make([]string, 0, len(params))
+\tfor k := range params {
+\t\tkeys = append(keys, k)
+\t}
+\tsort.Strings(keys)
+\tkey := path
+\tfor _, k := range keys {
+\t\tkey += "&" + k + "=" + params[k]
+\t}
+\tsum := sha256.Sum256([]byte(key))
+\treturn hex.EncodeToString(sum[:8])
+}
+
+func (c *Client) readCache(path string, params map[string]string) (json.RawMessage, bool) {
+\tcacheFile := filepath.Join(c.cacheDir, c.cacheKey(path, params)+".json")
+\tinfo, err := os.Stat(cacheFile)
+\tif err != nil || time.Since(info.ModTime()) > 5*time.Minute {
+\t\treturn nil, false
+\t}
+\tdata, err := os.ReadFile(cacheFile)
+\tif err != nil {
+\t\treturn nil, false
+\t}
+\treturn json.RawMessage(data), true
+}
+
+func (c *Client) writeCache(path string, params map[string]string, data json.RawMessage) {
+\tos.MkdirAll(c.cacheDir, 0o755)
+\tcacheFile := filepath.Join(c.cacheDir, c.cacheKey(path, params)+".json")
+\tos.WriteFile(cacheFile, []byte(data), 0o644)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, params map[string]string, body any, headerOverrides map[string]string) (json.RawMessage, int, error) {
+\tconst maxRetries = 3
+\tvar lastErr error
+\tfor attempt := 0; attempt <= maxRetries; attempt++ {
+\t\treq, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, nil)
+\t\tif err != nil {
+\t\t\treturn nil, 0, err
+\t\t}
+\t\tq := req.URL.Query()
+\t\tfor k, v := range params {
+\t\t\tq.Set(k, v)
+\t\t}
+\t\treq.URL.RawQuery = q.Encode()
+\t\tresp, err := c.HTTPClient.Do(req)
+\t\tif err != nil {
+\t\t\tlastErr = err
+\t\t\tcontinue
+\t\t}
+\t\trespBody, _ := io.ReadAll(resp.Body)
+\t\tresp.Body.Close()
+
+\t\t// Success
+\t\tif resp.StatusCode < 400 {
+\t\t\treturn json.RawMessage(respBody), resp.StatusCode, nil
+\t\t}
+\t\treturn nil, resp.StatusCode, fmt.Errorf("status %d", resp.StatusCode)
+\t}
+\treturn nil, 0, lastErr
+}
+`
+  );
+}
+
+test('never stores an answer marked no-store, keeps caching the rest (rtgit #3636)', () => {
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-cli-no-store-'));
+  try {
+    writeNoStoreFixture(sourceDir);
+    patchCliNoStoreResponses(sourceDir);
+    const clientDir = path.join(sourceDir, 'internal', 'client');
+    const client = fs.readFileSync(path.join(clientDir, 'client.go'), 'utf8');
+    assert.match(client, /if resp\.StatusCode < 400 \{\n\t\t\tif method == http\.MethodGet && responseForbidsStore\(resp\.Header\) \{\n\t\t\t\tc\.forgetCached\(path, params\)\n\t\t\t\}/);
+    assert.match(client, /func \(c \*Client\) writeCache\(path string, params map\[string\]string, data json\.RawMessage\) \{\n\tif c\.storeForbidden\(path, params\) \{\n\t\treturn\n\t\}/);
+    assert.equal(fs.readFileSync(path.join(clientDir, NO_STORE_HELPER_FILE), 'utf8'), NO_STORE_HELPER_SOURCE);
+    fs.writeFileSync(
+      path.join(clientDir, 'no_store_test.go'),
+      `package client
+
+import (
+\t"context"
+\t"fmt"
+\t"net/http"
+\t"net/http/httptest"
+\t"os"
+\t"path/filepath"
+\t"strings"
+\t"testing"
+)
+
+func TestNoStoreAnswersAreReadAgain(t *testing.T) {
+\treads := map[string]int{}
+\tstatus := "unknown"
+\tserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\treads[r.URL.Path]++
+\t\tif strings.HasSuffix(r.URL.Path, "/get-channel-send-status") {
+\t\t\tw.Header().Set("Cache-Control", "private, no-store")
+\t\t\tfmt.Fprintf(w, \`{"status":%q}\`, status)
+\t\t\treturn
+\t\t}
+\t\tfmt.Fprintf(w, \`{"read":%d}\`, reads[r.URL.Path])
+\t}))
+\tdefer server.Close()
+\tdir := t.TempDir()
+\tc := &Client{BaseURL: server.URL, HTTPClient: server.Client(), cacheDir: dir}
+\tparams := map[string]string{"sendId": "snd_1"}
+\tfirst, err := c.GetWithHeaders(context.Background(), "/get-channel-send-status", params, nil)
+\tif err != nil || !strings.Contains(string(first), "unknown") {
+\t\tt.Fatalf("first read: %s %v", first, err)
+\t}
+\tstatus = "delivered"
+\tsecond, err := c.GetWithHeaders(context.Background(), "/get-channel-send-status", params, nil)
+\tif err != nil || !strings.Contains(string(second), "delivered") || reads["/get-channel-send-status"] != 2 {
+\t\tt.Fatalf("second read must reach the server: %s reads=%d %v", second, reads["/get-channel-send-status"], err)
+\t}
+\tif _, err := os.Stat(filepath.Join(dir, c.cacheKey("/get-channel-send-status", params)+".json")); err == nil {
+\t\tt.Fatalf("a no-store answer was stored")
+\t}
+\t// A cacheable answer is still served from the cache.
+\tc.GetWithHeaders(context.Background(), "/list-threads", nil, nil)
+\tc.GetWithHeaders(context.Background(), "/list-threads", nil, nil)
+\tif reads["/list-threads"] != 1 {
+\t\tt.Fatalf("cacheable answer read %d times", reads["/list-threads"])
+\t}
+}
+
+func TestNoStoreRemovesACopyStoredBefore(t *testing.T) {
+\tserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+\t\tw.Header().Set("Cache-Control", "no-cache")
+\t\tfmt.Fprint(w, \`{"status":"delivered"}\`)
+\t}))
+\tdefer server.Close()
+\tdir := t.TempDir()
+\tc := &Client{BaseURL: server.URL, HTTPClient: server.Client(), cacheDir: dir}
+\tparams := map[string]string{"sendId": "snd_2"}
+\tstale := filepath.Join(dir, c.cacheKey("/get-channel-send-status", params)+".json")
+\tif _, _, err := c.do(context.Background(), "GET", "/get-channel-send-status", params, nil, nil); err != nil {
+\t\tt.Fatal(err)
+\t}
+\tos.WriteFile(stale, []byte(\`{"status":"unknown"}\`), 0o644)
+\tif _, _, err := c.do(context.Background(), "GET", "/get-channel-send-status", params, nil, nil); err != nil {
+\t\tt.Fatal(err)
+\t}
+\tif _, err := os.Stat(stale); err == nil {
+\t\tt.Fatalf("the stored copy was kept")
+\t}
+}
+
+func TestResponseForbidsStore(t *testing.T) {
+\tfor value, want := range map[string]bool{"no-store": true, "private, No-Store": true, "no-cache": true, "max-age=60": false, "": false} {
+\t\th := http.Header{}
+\t\tif value != "" {
+\t\t\th.Set("Cache-Control", value)
+\t\t}
+\t\tif got := responseForbidsStore(h); got != want {
+\t\t\tt.Fatalf("%q: got %v", value, got)
+\t\t}
+\t}
+}
+`
+    );
+    execFileSync('go', ['test', './...'], { cwd: sourceDir, stdio: 'pipe', env: { ...process.env, GOFLAGS: '-mod=mod' } });
+  } finally {
+    fs.rmSync(sourceDir, { recursive: true, force: true });
+  }
+});
+
+test('fails the build when the generated cache path changes (rtgit #3636)', () => {
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-cli-no-store-drift-'));
+  try {
+    writeNoStoreFixture(sourceDir);
+    const clientPath = path.join(sourceDir, 'internal', 'client', 'client.go');
+    fs.writeFileSync(
+      clientPath,
+      fs.readFileSync(clientPath, 'utf8').replace('func (c *Client) writeCache(path string,', 'func (c *Client) storeCache(path string,')
+    );
+    assert.throws(() => patchCliNoStoreResponses(sourceDir), /no-store patch did not match[^\n]*cache write/);
+    assert.ok(!fs.existsSync(path.join(sourceDir, 'internal', 'client', NO_STORE_HELPER_FILE)));
   } finally {
     fs.rmSync(sourceDir, { recursive: true, force: true });
   }
