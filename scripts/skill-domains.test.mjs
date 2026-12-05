@@ -386,6 +386,6 @@ test('renders terminal-agent effort guidance', () => {
   assert.match(rendered, /read the model's `efforts` from `list-terminal-agents --agent`/);
   assert.match(rendered, /`open-terminal-session --agent-name <agent> --model-id <modelId> --effort <value> --agent`/);
   assert.match(rendered, /Omit `--effort` to keep the agent's own effort/);
-  assert.match(rendered, /refused with `INVALID_EFFORT`.*no session is created/);
-  assert.match(rendered, /`list-terminal-sessions` reports `assistantAgent.effort`/);
+  assert.match(rendered, /refused with `INVALID_EFFORT`.*for an unlisted value, `supportedValues`.*no session is created/);
+  assert.match(rendered, /`list-terminal-sessions` reports `assistantAgent.effort`: the effort the session was actually started with/);
 });

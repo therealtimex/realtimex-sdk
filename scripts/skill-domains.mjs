@@ -71,7 +71,7 @@ export const DOMAIN_SKILLS = [
       'Discover available agents before opening a session and use exact agent, provider, and model identifiers.',
       'To start a session with a chosen reasoning effort, read the model\'s `efforts` from `list-terminal-agents --agent`, then run `open-terminal-session --agent-name <agent> --model-id <modelId> --effort <value> --agent`. `--effort` needs `--model-id` and one of that model\'s `efforts`. Omit `--effort` to keep the agent\'s own effort.',
       'An effort applies to that session only and changes no defaults; for that session it replaces the runtime options saved for the agent. A value the model does not list, or one the installed CLI cannot apply, is refused with `INVALID_EFFORT`, a fixed `reason` and, for an unlisted value, `supportedValues`, and no session is created. Do not retry the same request.',
-      '`list-terminal-sessions` reports `assistantAgent.effort`: the effort the session was started with, never the one requested.',
+      '`list-terminal-sessions` reports `assistantAgent.effort`: the effort the session was actually started with, read from the session rather than echoed from the request.',
       'Use list operations before resume, stop, or terminate actions; preserve the exact session identifier.',
       'Respond to an idle prompt only when the reported session and event sequence still match.',
     ],
