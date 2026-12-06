@@ -601,14 +601,28 @@ type fakeApp struct {
 	handle   func(w http.ResponseWriter, r *http.Request, body string)
 }
 
+// fakeAppBasePath is where the app serves the CLI routes. runRoot points the
+// CLI at it the way the app does: the base URL ends in /cli.
+const fakeAppBasePath = "/cli"
+
 func (app *fakeApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
+	route, underBase := strings.CutPrefix(r.URL.Path, fakeAppBasePath+"/")
+	recorded := r.Method + " /" + route
+	if !underBase {
+		recorded = r.Method + " OUTSIDE " + fakeAppBasePath + ": " + r.URL.Path
+	}
 	app.mu.Lock()
-	app.requests = append(app.requests, r.Method+" "+r.URL.Path)
+	app.requests = append(app.requests, recorded)
 	app.bodies = append(app.bodies, string(raw))
 	app.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if !underBase {
+		writeJSONResponse(w, 404, map[string]any{"success": false, "code": "NOT_FOUND", "error": "outside " + fakeAppBasePath})
+		return
+	}
+	r.URL.Path = "/" + route
 	app.handle(w, r, string(raw))
 }
 
@@ -624,7 +638,13 @@ func runRoot(t *testing.T, app *fakeApp, args ...string) (string, error) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("REALTIMEX_CONFIG", filepath.Join(home, "missing-config.toml"))
-	t.Setenv("REALTIMEX_BASE_URL", server.URL)
+	// The app's base URL ends in /cli. The generated BasePath default depends on
+	// the spec's servers entry: the publish build's spec gives "/cli", a local
+	// one may give none. Set it as the publish build does, so these tests send
+	// the same URLs in either build and the client's duplicate-path handling
+	// is exercised.
+	t.Setenv("REALTIMEX_BASE_URL", server.URL+fakeAppBasePath)
+	t.Setenv("REALTIMEX_BASE_PATH", fakeAppBasePath)
 	var flags rootFlags
 	root := newRootCmd(&flags)
 	var out, errOut bytes.Buffer
