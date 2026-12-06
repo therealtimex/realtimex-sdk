@@ -1175,6 +1175,21 @@ function ensureSourceProject() {
   patchCliNoStoreResponses(SOURCE_DIR);
   run('go', ['get', GO_KEYRING_PACKAGE], { cwd: SOURCE_DIR });
   run('go', ['mod', 'tidy'], { cwd: SOURCE_DIR });
+  testComposedCommands(SOURCE_DIR);
+}
+
+// rtgit #3564: install-marketplace-plugin is hand-written over generated
+// commands; its tests run against the patched tree, through the real root
+// command and client, before any package is built.
+export function composedCommandTestArgs(sourceDir) {
+  const testFile = path.join(sourceDir, 'internal', 'cli', 'marketplace_install_test.go');
+  if (!fs.existsSync(testFile)) return null;
+  return ['test', './internal/cli/', '-count=1', '-run', 'MarketplaceInstall|InstallMarketplacePlugin'];
+}
+
+function testComposedCommands(sourceDir) {
+  const args = composedCommandTestArgs(sourceDir);
+  if (args) run('go', args, { cwd: sourceDir });
 }
 
 function packageName(target) {
