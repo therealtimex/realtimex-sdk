@@ -708,6 +708,16 @@ func TestInstallMarketplacePluginCommandRefusalAndUsage(t *testing.T) {
 		t.Fatalf("follow: exit %d out %s requests %v", ExitCode(err), out, followed.requests)
 	}
 
+	// A dry run of a follow names only the reads it would send, and sends none.
+	idleFollow := &fakeApp{handle: func(w http.ResponseWriter, r *http.Request, body string) {
+		t.Fatalf("dry run sent %s", r.URL.Path)
+	}}
+	out, err = runRoot(t, idleFollow, "install-marketplace-plugin", "mp-signals", "--request-id", "req-12345678", "--dry-run", "--json")
+	if err != nil || !strings.Contains(out, `"get-marketplace-operation"`) || !strings.Contains(out, `"get-marketplace-plugin"`) ||
+		strings.Contains(out, "submit-marketplace-plugin-operation") || strings.Contains(out, "prepare-marketplace-plugin-install") {
+		t.Fatalf("follow dry run: err %v out %s", err, out)
+	}
+
 	for _, args := range [][]string{
 		{"install-marketplace-plugin"},
 		{"install-marketplace-plugin", "a", "b"},

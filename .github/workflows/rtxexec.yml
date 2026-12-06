@@ -1,9 +1,9 @@
 name: Verify rtxexec
 on:
   pull_request:
-    paths: ['rtxexec/**', '.github/workflows/rtxexec.yml', '.github/workflows/pp-cli-publish.yml', 'scripts/publish-pp-cli-packages*', 'scripts/skill-domains*', 'scripts/generate-skill.mjs', 'scripts/workspace-plugin-cli-contract*', 'scripts/marketplace-plugin-cli-contract*', 'scripts/pp-cli-go/**']
+    paths: ['rtxexec/**', '.github/workflows/rtxexec.yml', '.github/workflows/pp-cli-publish.yml', 'scripts/publish-pp-cli-packages*', 'scripts/build-pp-cli-packages*', 'scripts/skill-domains*', 'scripts/generate-skill.mjs', 'scripts/workspace-plugin-cli-contract*', 'scripts/marketplace-plugin-cli-contract*', 'scripts/pp-cli-go/**']
   push:
-    paths: ['rtxexec/**', '.github/workflows/rtxexec.yml', '.github/workflows/pp-cli-publish.yml', 'scripts/publish-pp-cli-packages*', 'scripts/skill-domains*', 'scripts/generate-skill.mjs', 'scripts/workspace-plugin-cli-contract*', 'scripts/marketplace-plugin-cli-contract*', 'scripts/pp-cli-go/**']
+    paths: ['rtxexec/**', '.github/workflows/rtxexec.yml', '.github/workflows/pp-cli-publish.yml', 'scripts/publish-pp-cli-packages*', 'scripts/build-pp-cli-packages*', 'scripts/skill-domains*', 'scripts/generate-skill.mjs', 'scripts/workspace-plugin-cli-contract*', 'scripts/marketplace-plugin-cli-contract*', 'scripts/pp-cli-go/**']
 jobs:
   test:
     strategy:

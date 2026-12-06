@@ -544,7 +544,7 @@ func newInstallMarketplacePluginCmd(flags *rootFlags) *cobra.Command {
 				return printJSONFiltered(cmd.OutOrStdout(), map[string]any{
 					"dryRun":  true,
 					"message": "Would follow request " + requestID + " and submit nothing. Nothing was sent.",
-					"steps":   []string{"get-marketplace-operation"},
+					"steps":   []string{"get-marketplace-operation", "get-marketplace-plugin"},
 				}, flags)
 			}
 			if flags.dryRun {
