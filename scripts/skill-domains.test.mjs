@@ -100,6 +100,52 @@ test('assigns the workspace plugin commands to the plugin and skill skill', () =
   assert.match(rendered, /needs its own `--yes`, which `--agent` does not supply/);
 });
 
+// rtgit #3564: the Marketplace commands reach the plugin and skill skill
+// through the Plugins tag; the composed install-marketplace-plugin is
+// documented in its rules because it is not a spec operation.
+test('assigns the Marketplace commands and documents install-marketplace-plugin', () => {
+  const commands = [
+    ['/cli/list-marketplace-plugins', 'get', 'listMarketplacePlugins'],
+    ['/cli/get-marketplace-plugin/{pluginId}', 'get', 'getMarketplacePlugin'],
+    ['/cli/prepare-marketplace-plugin-install/{pluginId}', 'post', 'prepareMarketplacePluginInstall'],
+    ['/cli/submit-marketplace-plugin-operation/{pluginId}', 'post', 'submitMarketplacePluginOperation'],
+    ['/cli/get-marketplace-operation/{pluginId}/{requestId}', 'get', 'getMarketplaceOperation'],
+    ['/cli/rollback-marketplace-plugin/{pluginId}', 'post', 'rollbackMarketplacePlugin'],
+    ['/cli/retry-marketplace-components/{pluginId}', 'post', 'retryMarketplaceComponents'],
+  ];
+  const paths = Object.fromEntries(commands.map(([pathname, method, operationId]) => [
+    pathname, { [method]: operation(operationId, 'Plugins') },
+  ]));
+
+  const { domains } = assignOperationsToDomains({ paths });
+  assert.deepEqual(
+    domains.get('realtimex-plugin-and-skill').map(({ commandName }) => commandName),
+    [
+      'list-marketplace-plugins',
+      'get-marketplace-plugin',
+      'prepare-marketplace-plugin-install',
+      'submit-marketplace-plugin-operation',
+      'get-marketplace-operation',
+      'rollback-marketplace-plugin',
+      'retry-marketplace-components',
+    ]
+  );
+
+  const domain = DOMAIN_SKILLS.find(({ name }) => name === 'realtimex-plugin-and-skill');
+  const markdown = `# Generated\n\n## Command Reference\n\n**get-marketplace-operation** — Get operation\n\n- \`realtimex-pp-cli get-marketplace-operation <pluginId> <requestId>\`\n\n## Agent Mode\n`;
+  const rendered = renderDomainSkill(
+    domain,
+    [{ operationId: 'getMarketplaceOperation', commandName: 'get-marketplace-operation' }],
+    parseCommandReference(markdown),
+    '9.8.7'
+  );
+  assert.match(rendered, /`install-marketplace-plugin <pluginId\|slug> --wait`/);
+  assert.match(rendered, /add `--update`/);
+  assert.match(rendered, /Never start it again with a new request ID/);
+  assert.match(rendered, /--request-id <requestId> --wait/);
+  assert.match(rendered, /Never use `install-plugin` or a local path for a Marketplace plugin/);
+});
+
 test('fails generation when a CLI operation has no skill owner', () => {
   assert.throws(
     () =>
