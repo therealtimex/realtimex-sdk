@@ -136,6 +136,23 @@ test('adds nothing for an older app spec without the routes', () => {
   }
 });
 
+test('makes the reads live even when the composed command cannot be added', () => {
+  const reads = ['list-marketplace-plugins', 'get-marketplace-plugin'];
+  const tree = generatedTree(reads);
+  try {
+    assert.equal(patchMarketplacePluginCommands(tree.root), reads.length);
+    for (const command of reads) {
+      const source = tree.read(`promoted_${command}.go`);
+      assert.match(source, /c\.NoCache = true/, command);
+      assert.match(source, new RegExp(`ReadWithStrategy\\(cmd\\.Context\\(\\), c, flags, "live", "${command}"`), command);
+    }
+    for (const file of MARKETPLACE_HELPER_FILES) assert.ok(!fs.existsSync(path.join(tree.dir, file)), file);
+    assert.equal(tree.read('root.go'), ROOT);
+  } finally {
+    fs.rmSync(tree.root, { recursive: true, force: true });
+  }
+});
+
 test('fails when a route in the spec was not generated', () => {
   const tree = generatedTree(
     Object.keys(GENERATED).filter((command) => command !== 'get-marketplace-operation'),

@@ -100,18 +100,19 @@ export function patchMarketplacePluginCommands(sourceDir) {
       throw contractError(`${command} is in the spec but promoted_${command}.go was not generated`);
     }
   }
-  const composable = MARKETPLACE_COMPOSED_COMMANDS.filter((command) => fs.existsSync(commandFile(command)));
-  if (composable.length === 0) return 0; // Older app specs lack the routes.
-  if (composable.length !== MARKETPLACE_COMPOSED_COMMANDS.length) {
-    throw contractError(`install-marketplace-plugin needs ${MARKETPLACE_COMPOSED_COMMANDS.join(', ')}`);
-  }
-
+  // The reads go live whenever they exist, with or without the composed command.
   let patched = 0;
   for (const command of MARKETPLACE_LIVE_READS) {
     if (!fs.existsSync(commandFile(command))) continue;
     patchLiveRead(commandFile(command), command);
     patched += 1;
   }
+  const composable = MARKETPLACE_COMPOSED_COMMANDS.filter((command) => fs.existsSync(commandFile(command)));
+  if (composable.length === 0) return patched; // Older app specs lack the routes.
+  if (composable.length !== MARKETPLACE_COMPOSED_COMMANDS.length) {
+    throw contractError(`install-marketplace-plugin needs ${MARKETPLACE_COMPOSED_COMMANDS.join(', ')}`);
+  }
+
   for (const file of MARKETPLACE_HELPER_FILES) {
     fs.copyFileSync(path.join(GO_SOURCE_DIR, file), path.join(dir, file));
   }

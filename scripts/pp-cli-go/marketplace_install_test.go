@@ -366,20 +366,104 @@ func TestMarketplaceInstallKeepsWaitingThroughATransientReadFailure(t *testing.T
 	}
 }
 
+// canonicalOnly answers status reads like the app: a request is recorded
+// under the canonical plugin ID, so a read by slug finds nothing.
+func canonicalOnly(t *testing.T, canonical func(n int) (any, error)) func(int, string) (any, error) {
+	reads := 0
+	return func(_ int, path string) (any, error) {
+		if !strings.HasSuffix(path, "/mp-signals/req-12345678") {
+			if !strings.HasSuffix(path, "/com.realtimex.signals/req-12345678") {
+				t.Fatalf("unexpected status path %s", path)
+			}
+			return operationFixture("outcome_unknown", "operation_record_missing"), nil
+		}
+		reads++
+		return canonical(reads)
+	}
+}
+
+func noPrepare(t *testing.T) func(map[string]any) (any, error) {
+	return func(map[string]any) (any, error) {
+		t.Fatalf("a resume by canonical ID must not need a new preflight")
+		return nil, nil
+	}
+}
+
 func TestMarketplaceInstallResumesAnExistingRequest(t *testing.T) {
 	api := &fakeMarketplaceAPI{t: t, prepare: func(map[string]any) (any, error) { return preflightFixture(nil), nil }}
-	api.status = func(n int, path string) (any, error) {
-		if !strings.HasSuffix(path, "/mp-signals/req-12345678") {
-			t.Fatalf("unexpected status path %s", path)
-		}
+	api.status = canonicalOnly(t, func(n int) (any, error) {
 		if n == 1 {
 			return operationFixture("running", ""), nil
 		}
 		return operationFixture("succeeded", ""), nil
-	}
+	})
 	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) { o.RequestID = "req-12345678" }))
 	if err != nil || result.State != "succeeded" || result.RequestID != "req-12345678" || len(api.submits) != 0 {
 		t.Fatalf("result %+v err %v submits %d", result, err, len(api.submits))
+	}
+	want := []string{
+		"GET /get-marketplace-operation/com.realtimex.signals/req-12345678",
+		"POST /prepare-marketplace-plugin-install/com.realtimex.signals",
+		"GET /get-marketplace-operation/mp-signals/req-12345678",
+		"GET /get-marketplace-operation/mp-signals/req-12345678",
+	}
+	if strings.Join(api.calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(api.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestMarketplaceInstallResumesByCanonicalIDWithoutAPreflight(t *testing.T) {
+	// The printed resume command names the canonical ID. Following the request
+	// must work even when a new preflight would be refused (Marketplace offline).
+	api := &fakeMarketplaceAPI{t: t, prepare: noPrepare(t)}
+	api.status = canonicalOnly(t, func(n int) (any, error) {
+		if n == 1 {
+			return operationFixture("running", ""), nil
+		}
+		return operationFixture("succeeded", ""), nil
+	})
+	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
+		o.Selector = "mp-signals"
+		o.RequestID = "req-12345678"
+	}))
+	if err != nil || result.State != "succeeded" || !result.Submitted || len(api.submits) != 0 {
+		t.Fatalf("result %+v err %v submits %d", result, err, len(api.submits))
+	}
+	if strings.Contains(result.Message, "(was") {
+		t.Fatalf("a resume without a preflight does not know the earlier version: %q", result.Message)
+	}
+}
+
+func TestMarketplaceInstallResumeReadFailureIsAnUnknownOutcome(t *testing.T) {
+	for _, failure := range []error{
+		errors.New("connection reset by peer"),
+		apiRefusal(503, "MARKETPLACE_OFFLINE"),
+		apiRefusal(401, "MARKETPLACE_ACCOUNT_AUTH_REQUIRED"),
+	} {
+		api := &fakeMarketplaceAPI{t: t, prepare: noPrepare(t)}
+		api.status = func(int, string) (any, error) { return nil, failure }
+		result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
+			o.Selector = "mp-signals"
+			o.RequestID = "req-12345678"
+		}))
+		if ExitCode(err) != marketplaceExitUnknown || result.State != "outcome_unknown" || result.State == "refused" || len(api.submits) != 0 {
+			t.Fatalf("%v: result %+v exit %d", failure, result, ExitCode(err))
+		}
+		if !strings.Contains(result.Message, "get-marketplace-operation mp-signals req-12345678") {
+			t.Fatalf("%v: no status command in %q", failure, result.Message)
+		}
+	}
+}
+
+func TestMarketplaceInstallResumeWithAnInvalidSelectorIsAUsageError(t *testing.T) {
+	api := &fakeMarketplaceAPI{t: t, prepare: noPrepare(t)}
+	api.status = func(int, string) (any, error) { return nil, apiRefusal(400, "INVALID_MARKETPLACE_PLUGIN_SELECTOR") }
+	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
+		o.Selector = "not a plugin"
+		o.RequestID = "req-12345678"
+	}))
+	if ExitCode(err) != 2 || result.State != "refused" || len(api.submits) != 0 {
+		t.Fatalf("result %+v exit %d", result, ExitCode(err))
 	}
 }
 
@@ -395,13 +479,16 @@ func TestMarketplaceInstallSubmitsASuppliedRequestIDTheAppDoesNotHave(t *testing
 	if err != nil || len(api.submits) != 1 || api.submits[0]["requestId"] != "req-12345678" || result.State != "running" {
 		t.Fatalf("result %+v err %v submits %+v", result, err, api.submits)
 	}
+	if api.reads != 2 {
+		t.Fatalf("want a lookup by slug and by canonical ID before submitting, got %d reads", api.reads)
+	}
 }
 
 func TestMarketplaceInstallResumeAfterAnInstallThatFinished(t *testing.T) {
 	api := &fakeMarketplaceAPI{t: t, prepare: func(map[string]any) (any, error) {
 		return preflightFixture(map[string]any{"state": "current", "noOp": true, "eligible": false, "preflightId": nil}), nil
 	}}
-	api.status = func(int, string) (any, error) { return operationFixture("succeeded", ""), nil }
+	api.status = canonicalOnly(t, func(int) (any, error) { return operationFixture("succeeded", ""), nil })
 	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) { o.RequestID = "req-12345678" }))
 	if err != nil || result.State != "succeeded" || len(api.submits) != 0 {
 		t.Fatalf("result %+v err %v", result, err)

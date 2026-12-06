@@ -202,6 +202,16 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 	if opts.Update {
 		result.Intent = "update"
 	}
+	// A request ID the caller supplies resumes that request when the app
+	// still has it. Look for it before a new preflight: following an existing
+	// request needs neither the Marketplace nor an eligible preflight. The
+	// printed resume command names the plugin by its canonical ID.
+	if opts.RequestID != "" {
+		if resumed, out, err := resumeMarketplaceRequest(ctx, api, progress, opts, result, opts.Selector); resumed {
+			return out, err
+		}
+	}
+
 	body := map[string]any{}
 	if opts.Update {
 		body["update"] = true
@@ -230,19 +240,11 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 		result.TargetVersion = preflight.Target.Version
 	}
 
-	// A request ID the caller supplies resumes that request when the app
-	// still has it, instead of submitting it again.
-	if opts.RequestID != "" {
-		operation, operationRaw, found, err := readMarketplaceOperation(ctx, api, preflight.PluginID, opts.RequestID)
-		if err != nil {
-			return refused(result, "get-marketplace-operation", err)
-		}
-		if found {
-			result.RequestID = opts.RequestID
-			result.Submitted = true
-			result.StatusCommand = marketplaceStatusCommand(preflight.PluginID, opts.RequestID)
-			fmt.Fprintf(progress, "Request %s for %s already exists (%s); following it instead of submitting again.\n", opts.RequestID, preflight.PluginID, operation.State)
-			return followMarketplaceOperation(ctx, api, progress, opts, result, operation, operationRaw)
+	// A slug resolves to the canonical ID only now; look the request up again
+	// under that ID before submitting it.
+	if opts.RequestID != "" && preflight.PluginID != opts.Selector {
+		if resumed, out, err := resumeMarketplaceRequest(ctx, api, progress, opts, result, preflight.PluginID); resumed {
+			return out, err
 		}
 	}
 
@@ -301,6 +303,39 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 		accepted.State = "running"
 	}
 	return followMarketplaceOperation(ctx, api, progress, opts, result, accepted, raw)
+}
+
+// resumeMarketplaceRequest follows the caller's request when the app has it
+// (resumed=true). A failed read leaves the request's state unknown: it may be
+// running, so it is never reported as refused and never submitted.
+func resumeMarketplaceRequest(ctx context.Context, api marketplaceAPI, progress io.Writer, opts marketplaceInstallOptions, result marketplaceInstallResult, pluginID string) (bool, marketplaceInstallResult, error) {
+	operation, raw, found, err := readMarketplaceOperation(ctx, api, pluginID, opts.RequestID)
+	if err == nil && !found {
+		return false, result, nil
+	}
+	if result.PluginID == "" {
+		result.PluginID = pluginID
+	}
+	result.RequestID = opts.RequestID
+	result.StatusCommand = marketplaceStatusCommand(result.PluginID, opts.RequestID)
+	if err != nil {
+		refusal, typed := parseMarketplaceRefusal(err)
+		if typed && refusal.Status == 400 {
+			out, refusalErr := refused(result, "get-marketplace-operation", err)
+			return true, out, refusalErr
+		}
+		if typed {
+			result.Code = refusal.Code
+		}
+		result.State = "outcome_unknown"
+		result.Reason = "status_read_failed"
+		result.Message = fmt.Sprintf("Could not read request %s (%v), so it may be running. Nothing was submitted. Check it with: %s", opts.RequestID, err, result.StatusCommand)
+		return true, result, &cliError{code: marketplaceExitUnknown, err: errors.New(result.Message)}
+	}
+	result.Submitted = true
+	fmt.Fprintf(progress, "Request %s for %s already exists (%s); following it instead of submitting again.\n", opts.RequestID, result.PluginID, operation.State)
+	out, followErr := followMarketplaceOperation(ctx, api, progress, opts, result, operation, raw)
+	return true, out, followErr
 }
 
 func displayVersion(version string) string {
@@ -414,7 +449,11 @@ func finishMarketplaceOperation(result marketplaceInstallResult, operation marke
 				redeploy = fmt.Sprintf(" Workspace redeploy: %s.", operation.Local.Redeploy.Status)
 			}
 		}
-		result.Message = fmt.Sprintf("%s %s is installed (was %s).%s", result.PluginID, displayVersion(version), displayVersion(result.FromVersion), redeploy)
+		was := ""
+		if result.Preflight != nil {
+			was = fmt.Sprintf(" (was %s)", displayVersion(result.FromVersion))
+		}
+		result.Message = fmt.Sprintf("%s %s is installed%s.%s", result.PluginID, displayVersion(version), was, redeploy)
 		return result, nil
 	case "failed_before_change":
 		result.Message = fmt.Sprintf("Nothing changed: %s. Check it with: %s", operation.Reason, result.StatusCommand)
