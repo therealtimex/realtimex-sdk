@@ -142,7 +142,9 @@ test('assigns the Marketplace commands and documents install-marketplace-plugin'
   assert.match(rendered, /`install-marketplace-plugin <pluginId\|slug> --wait`/);
   assert.match(rendered, /add `--update`/);
   assert.match(rendered, /Never start it again with a new request ID/);
-  assert.match(rendered, /--request-id <requestId> --wait/);
+  assert.match(rendered, /--request-id <requestId> --wait`, which only follows it and never submits/);
+  assert.match(rendered, /`operation_record_missing`, exit 8\), a restart or an expired record removed it and it may still have run/);
+  assert.ok(!/submits only if the app has no record/.test(rendered));
   assert.match(rendered, /Never use `install-plugin` or a local path for a Marketplace plugin/);
   assert.match(rendered, /`OWNED_PLUGIN_NOT_FOUND`/);
   assert.match(rendered, /`MARKETPLACE_ACCOUNT_AUTH_REQUIRED`/);

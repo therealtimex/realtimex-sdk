@@ -171,12 +171,8 @@ func marketplaceStatusCommand(pluginID, requestID string) string {
 	return fmt.Sprintf("realtimex-pp-cli get-marketplace-operation %s %s", pluginID, requestID)
 }
 
-func marketplaceResumeCommand(pluginID, requestID string, update bool) string {
-	command := fmt.Sprintf("realtimex-pp-cli install-marketplace-plugin %s --request-id %s --wait", pluginID, requestID)
-	if update {
-		command += " --update"
-	}
-	return command
+func marketplaceResumeCommand(pluginID, requestID string) string {
+	return fmt.Sprintf("realtimex-pp-cli install-marketplace-plugin %s --request-id %s --wait", pluginID, requestID)
 }
 
 // readMarketplaceOperation reports found=false when the app has no record of
@@ -202,14 +198,10 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 	if opts.Update {
 		result.Intent = "update"
 	}
-	// A request ID the caller supplies resumes that request when the app
-	// still has it. Look for it before a new preflight: following an existing
-	// request needs neither the Marketplace nor an eligible preflight. The
-	// printed resume command names the plugin by its canonical ID.
+	// --request-id only follows an earlier request. It never prepares or
+	// submits, so it can't repeat an install whose record is gone.
 	if opts.RequestID != "" {
-		if resumed, out, err := resumeMarketplaceRequest(ctx, api, progress, opts, result, opts.Selector); resumed {
-			return out, err
-		}
+		return followMarketplaceRequest(ctx, api, progress, opts, result)
 	}
 
 	body := map[string]any{}
@@ -240,14 +232,6 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 		result.TargetVersion = preflight.Target.Version
 	}
 
-	// A slug resolves to the canonical ID only now; look the request up again
-	// under that ID before submitting it.
-	if opts.RequestID != "" && preflight.PluginID != opts.Selector {
-		if resumed, out, err := resumeMarketplaceRequest(ctx, api, progress, opts, result, preflight.PluginID); resumed {
-			return out, err
-		}
-	}
-
 	if preflight.NoOp || preflight.State == "current" {
 		result.State = "current"
 		result.Reason = preflight.Reason
@@ -265,15 +249,11 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 		return result, apiErr(errors.New(result.Message))
 	}
 
-	requestID := opts.RequestID
-	if requestID == "" {
-		generated, err := newMarketplaceRequestID()
-		if err != nil {
-			result.State = "refused"
-			result.Message = "Could not generate a request ID; nothing was submitted."
-			return result, apiErr(fmt.Errorf("%s: %w", result.Message, err))
-		}
-		requestID = generated
+	requestID, err := newMarketplaceRequestID()
+	if err != nil {
+		result.State = "refused"
+		result.Message = "Could not generate a request ID; nothing was submitted."
+		return result, apiErr(fmt.Errorf("%s: %w", result.Message, err))
 	}
 	result.RequestID = requestID
 	result.StatusCommand = marketplaceStatusCommand(preflight.PluginID, requestID)
@@ -293,8 +273,8 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 		// The answer was lost: the app may or may not have started it.
 		result.State = "outcome_unknown"
 		result.Reason = "submit_answer_lost"
-		result.Message = fmt.Sprintf("The app's answer to the submission was lost, so it may have started. Do not submit it again with a new request ID. Check it with: %s. To follow it, or submit it only if the app has no record of it: %s",
-			result.StatusCommand, marketplaceResumeCommand(preflight.PluginID, requestID, opts.Update))
+		result.Message = fmt.Sprintf("The app's answer to the submission was lost, so it may have started. Do not start it again with a new request ID. Follow it with: %s (this never submits anything), or check it with: %s. If the app has no record of it, check what is installed with: realtimex-pp-cli get-marketplace-plugin %s",
+			marketplaceResumeCommand(preflight.PluginID, requestID), result.StatusCommand, preflight.PluginID)
 		return result, &cliError{code: marketplaceExitUnknown, err: errors.New(result.Message)}
 	}
 	result.Submitted = true
@@ -303,6 +283,61 @@ func runMarketplaceInstall(ctx context.Context, api marketplaceAPI, progress io.
 		accepted.State = "running"
 	}
 	return followMarketplaceOperation(ctx, api, progress, opts, result, accepted, raw)
+}
+
+// followMarketplaceRequest follows the request named by --request-id. The app
+// keeps operation records in memory: a restart, or the record's expiry after
+// it ends, removes them. A missing record therefore does not show that the
+// request never ran, and the command reports an unknown outcome instead of
+// preparing or submitting anything.
+func followMarketplaceRequest(ctx context.Context, api marketplaceAPI, progress io.Writer, opts marketplaceInstallOptions, result marketplaceInstallResult) (marketplaceInstallResult, error) {
+	pluginID := opts.Selector
+	if resumed, out, err := resumeMarketplaceRequest(ctx, api, progress, opts, result, pluginID); resumed {
+		return out, err
+	}
+	// Records are kept under the canonical plugin ID. Resolve a slug with a
+	// read, never with a preflight.
+	resolveNote := ""
+	canonical, err := resolveMarketplacePluginID(ctx, api, opts.Selector)
+	switch {
+	case err != nil:
+		if refusal, typed := parseMarketplaceRefusal(err); typed && (refusal.Status == 400 || refusal.Status == 404) {
+			out, refusalErr := refused(result, "get-marketplace-plugin", err)
+			return out, refusalErr
+		}
+		resolveNote = fmt.Sprintf(" (could not resolve %s to its plugin ID: %v)", opts.Selector, err)
+	case canonical != pluginID:
+		pluginID = canonical
+		if resumed, out, err := resumeMarketplaceRequest(ctx, api, progress, opts, result, pluginID); resumed {
+			return out, err
+		}
+	}
+	result.PluginID = pluginID
+	result.RequestID = opts.RequestID
+	result.StatusCommand = marketplaceStatusCommand(pluginID, opts.RequestID)
+	result.State = "outcome_unknown"
+	result.Reason = "operation_record_missing"
+	result.Message = fmt.Sprintf("The app has no record of request %s for %s%s. A restart of the app, or the record's expiry after it ended, removes it, so this does not show whether it ran. Nothing was submitted. Check what is installed with: realtimex-pp-cli get-marketplace-plugin %s. Start a new install, without --request-id, only once you know it did not run.",
+		opts.RequestID, pluginID, resolveNote, pluginID)
+	return result, &cliError{code: marketplaceExitUnknown, err: errors.New(result.Message)}
+}
+
+// resolveMarketplacePluginID returns the canonical plugin ID for an ID or
+// slug from get-marketplace-plugin, a read that changes nothing.
+func resolveMarketplacePluginID(ctx context.Context, api marketplaceAPI, selector string) (string, error) {
+	raw, err := api.Get(ctx, replacePathParam("/get-marketplace-plugin/{pluginId}", "pluginId", selector), map[string]string{})
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		Plugin struct {
+			PluginID string `json:"pluginId"`
+		} `json:"plugin"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Plugin.PluginID == "" {
+		return "", fmt.Errorf("get-marketplace-plugin returned an unexpected answer")
+	}
+	return answer.Plugin.PluginID, nil
 }
 
 // resumeMarketplaceRequest follows the caller's request when the app has it
@@ -478,8 +513,8 @@ func newInstallMarketplacePluginCmd(flags *rootFlags) *cobra.Command {
 		Short: "Install or update a Marketplace plugin the signed-in account owns",
 		Long: "Install or update a Marketplace plugin the signed-in desktop account owns, from a managed RealTimeX terminal session. " +
 			"It prepares the install, submits it with a request ID, and with --wait follows it to the end. " +
-			"It prints the request ID before submitting; if it stops, check that request with get-marketplace-operation " +
-			"before trying again. Purchases stay in the app.\n\n" +
+			"It prints the request ID before submitting; if it stops, follow that request with --request-id, which never submits, " +
+			"or check it with get-marketplace-operation before trying again. Purchases stay in the app.\n\n" +
 			"Exit codes: 0 installed, already current, or accepted without --wait; 3 not owned or unknown; " +
 			"4 terminal or account authorization; 5 refused or failed before any change; 6 changed but needs attention; " +
 			"8 outcome unknown; 9 stopped waiting while it may still run.",
@@ -504,6 +539,13 @@ func newInstallMarketplacePluginCmd(flags *rootFlags) *cobra.Command {
 				WaitTimeout: waitTimeout,
 				PollInitial: time.Second,
 				PollMax:     10 * time.Second,
+			}
+			if flags.dryRun && requestID != "" {
+				return printJSONFiltered(cmd.OutOrStdout(), map[string]any{
+					"dryRun":  true,
+					"message": "Would follow request " + requestID + " and submit nothing. Nothing was sent.",
+					"steps":   []string{"get-marketplace-operation"},
+				}, flags)
 			}
 			if flags.dryRun {
 				return printJSONFiltered(cmd.OutOrStdout(), map[string]any{
@@ -539,7 +581,7 @@ func newInstallMarketplacePluginCmd(flags *rootFlags) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&update, "update", false, "Update an existing Marketplace installation. Without it, install the plugin for the first time. It never replaces a local copy.")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Follow the install until it succeeds or fails. Without it, the command ends once the app accepts the install.")
-	cmd.Flags().StringVar(&requestID, "request-id", "", "Use this request ID instead of a new one. If the app already has this request, follow it instead of submitting again.")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "Follow an earlier request by its ID instead of starting a new install. It never prepares or submits: if the app has no record of the request, the command exits 8.")
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 20*time.Minute, "With --wait, stop waiting after this long. The install continues in the app.")
 	return cmd
 }

@@ -81,6 +81,7 @@ type fakeMarketplaceAPI struct {
 	prepare func(body map[string]any) (any, error)
 	submit  func(body map[string]any) (any, error)
 	status  func(n int, path string) (any, error)
+	plugin  func(path string) (any, error)
 	calls   []string
 	submits []map[string]any
 	reads   int
@@ -88,6 +89,16 @@ type fakeMarketplaceAPI struct {
 
 func (f *fakeMarketplaceAPI) Get(ctx context.Context, path string, params map[string]string) (json.RawMessage, error) {
 	f.calls = append(f.calls, "GET "+path)
+	if strings.HasPrefix(path, "/get-marketplace-plugin/") {
+		if f.plugin == nil {
+			f.t.Fatalf("unexpected plugin lookup %s", path)
+		}
+		value, err := f.plugin(path)
+		if err != nil {
+			return nil, err
+		}
+		return mustJSON(f.t, value), nil
+	}
 	f.reads++
 	if f.status == nil {
 		f.t.Fatalf("unexpected status read %s", path)
@@ -305,7 +316,7 @@ func TestMarketplaceInstallLostSubmitAnswerNeverMakesANewRequestID(t *testing.T)
 		if ExitCode(err) != 8 || result.State != "outcome_unknown" || len(api.submits) != 1 || api.reads != 0 {
 			t.Fatalf("%v: exit %d result %+v", lost, ExitCode(err), result)
 		}
-		if !strings.Contains(result.Message, "--request-id "+result.RequestID) || !strings.Contains(result.Message, "Do not submit it again with a new request ID") {
+		if !strings.Contains(result.Message, "--request-id "+result.RequestID) || !strings.Contains(result.Message, "Do not start it again with a new request ID") || !strings.Contains(result.Message, "never submits") {
 			t.Fatalf("recovery missing: %q", result.Message)
 		}
 	}
@@ -382,15 +393,46 @@ func canonicalOnly(t *testing.T, canonical func(n int) (any, error)) func(int, s
 	}
 }
 
+func recordMissing(int, string) (any, error) {
+	return operationFixture("outcome_unknown", "operation_record_missing"), nil
+}
+
+// signalsLookup answers get-marketplace-plugin for Signals by slug or ID.
+func signalsLookup(t *testing.T) func(string) (any, error) {
+	return func(path string) (any, error) {
+		if !strings.HasSuffix(path, "/com.realtimex.signals") && !strings.HasSuffix(path, "/mp-signals") {
+			t.Fatalf("unexpected plugin lookup %s", path)
+		}
+		return map[string]any{"success": true, "plugin": map[string]any{"pluginId": "mp-signals", "slug": "com.realtimex.signals"}}, nil
+	}
+}
+
+// followOnly is an API on which preparing or submitting fails the test.
+func followOnly(t *testing.T) *fakeMarketplaceAPI {
+	return &fakeMarketplaceAPI{t: t, prepare: noPrepare(t), plugin: signalsLookup(t)}
+}
+
 func noPrepare(t *testing.T) func(map[string]any) (any, error) {
 	return func(map[string]any) (any, error) {
-		t.Fatalf("a resume by canonical ID must not need a new preflight")
+		t.Fatalf("following a request must never prepare an install")
 		return nil, nil
 	}
 }
 
+func onlyReads(t *testing.T, api *fakeMarketplaceAPI) {
+	t.Helper()
+	for _, call := range api.calls {
+		if !strings.HasPrefix(call, "GET ") {
+			t.Fatalf("following a request sent %s; calls %v", call, api.calls)
+		}
+	}
+	if len(api.submits) != 0 {
+		t.Fatalf("following a request submitted %+v", api.submits)
+	}
+}
+
 func TestMarketplaceInstallResumesAnExistingRequest(t *testing.T) {
-	api := &fakeMarketplaceAPI{t: t, prepare: func(map[string]any) (any, error) { return preflightFixture(nil), nil }}
+	api := followOnly(t)
 	api.status = canonicalOnly(t, func(n int) (any, error) {
 		if n == 1 {
 			return operationFixture("running", ""), nil
@@ -398,24 +440,25 @@ func TestMarketplaceInstallResumesAnExistingRequest(t *testing.T) {
 		return operationFixture("succeeded", ""), nil
 	})
 	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) { o.RequestID = "req-12345678" }))
-	if err != nil || result.State != "succeeded" || result.RequestID != "req-12345678" || len(api.submits) != 0 {
-		t.Fatalf("result %+v err %v submits %d", result, err, len(api.submits))
+	if err != nil || result.State != "succeeded" || result.RequestID != "req-12345678" || result.PluginID != "mp-signals" {
+		t.Fatalf("result %+v err %v", result, err)
 	}
 	want := []string{
 		"GET /get-marketplace-operation/com.realtimex.signals/req-12345678",
-		"POST /prepare-marketplace-plugin-install/com.realtimex.signals",
+		"GET /get-marketplace-plugin/com.realtimex.signals",
 		"GET /get-marketplace-operation/mp-signals/req-12345678",
 		"GET /get-marketplace-operation/mp-signals/req-12345678",
 	}
 	if strings.Join(api.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(api.calls, "\n"), strings.Join(want, "\n"))
 	}
+	onlyReads(t, api)
 }
 
 func TestMarketplaceInstallResumesByCanonicalIDWithoutAPreflight(t *testing.T) {
 	// The printed resume command names the canonical ID. Following the request
 	// must work even when a new preflight would be refused (Marketplace offline).
-	api := &fakeMarketplaceAPI{t: t, prepare: noPrepare(t)}
+	api := followOnly(t)
 	api.status = canonicalOnly(t, func(n int) (any, error) {
 		if n == 1 {
 			return operationFixture("running", ""), nil
@@ -426,12 +469,81 @@ func TestMarketplaceInstallResumesByCanonicalIDWithoutAPreflight(t *testing.T) {
 		o.Selector = "mp-signals"
 		o.RequestID = "req-12345678"
 	}))
-	if err != nil || result.State != "succeeded" || !result.Submitted || len(api.submits) != 0 {
-		t.Fatalf("result %+v err %v submits %d", result, err, len(api.submits))
+	if err != nil || result.State != "succeeded" || !result.Submitted {
+		t.Fatalf("result %+v err %v", result, err)
 	}
 	if strings.Contains(result.Message, "(was") {
 		t.Fatalf("a resume without a preflight does not know the earlier version: %q", result.Message)
 	}
+	onlyReads(t, api)
+}
+
+func TestMarketplaceInstallResumeWithNoRecordNeverSubmits(t *testing.T) {
+	for _, selector := range []string{"mp-signals", "com.realtimex.signals"} {
+		api := followOnly(t)
+		api.status = recordMissing
+		result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
+			o.Selector = selector
+			o.RequestID = "req-12345678"
+		}))
+		if ExitCode(err) != marketplaceExitUnknown || result.State != "outcome_unknown" || result.Reason != "operation_record_missing" {
+			t.Fatalf("%s: result %+v exit %d", selector, result, ExitCode(err))
+		}
+		if result.PluginID != "mp-signals" || result.RequestID != "req-12345678" || !strings.Contains(result.StatusCommand, "mp-signals req-12345678") {
+			t.Fatalf("%s: recovery identifiers lost: %+v", selector, result)
+		}
+		if !strings.Contains(result.Message, "get-marketplace-plugin mp-signals") || !strings.Contains(result.Message, "Nothing was submitted") {
+			t.Fatalf("%s: message %q", selector, result.Message)
+		}
+		onlyReads(t, api)
+	}
+}
+
+func TestMarketplaceInstallLostAnswerThenMissingRecordNeverResubmits(t *testing.T) {
+	// First run: the submission's answer is lost.
+	first := eligibleThenRunning(t)
+	first.submit = func(map[string]any) (any, error) { return nil, errors.New("connection reset by peer") }
+	lost, err := runMarketplaceInstall(context.Background(), first, io.Discard, fastOptions(nil))
+	if ExitCode(err) != marketplaceExitUnknown || lost.Reason != "submit_answer_lost" || len(first.submits) != 1 {
+		t.Fatalf("first run: result %+v exit %d", lost, ExitCode(err))
+	}
+	resume := marketplaceResumeCommand("mp-signals", lost.RequestID)
+	if !strings.Contains(lost.Message, resume) || strings.Contains(lost.Message, "--update") {
+		t.Fatalf("first run should print %q: %q", resume, lost.Message)
+	}
+
+	// Recovery after a restart: the app no longer has the record. Following the
+	// printed command reports an unknown outcome and sends nothing.
+	second := followOnly(t)
+	second.status = recordMissing
+	result, err := runMarketplaceInstall(context.Background(), second, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
+		o.Selector = "mp-signals"
+		o.RequestID = lost.RequestID
+	}))
+	if ExitCode(err) != marketplaceExitUnknown || result.Reason != "operation_record_missing" || result.RequestID != lost.RequestID {
+		t.Fatalf("recovery: result %+v exit %d", result, ExitCode(err))
+	}
+	onlyReads(t, second)
+}
+
+func TestMarketplaceInstallResumeWhenTheSlugCannotBeResolved(t *testing.T) {
+	api := followOnly(t)
+	api.status = recordMissing
+	api.plugin = func(string) (any, error) { return nil, apiRefusal(503, "MARKETPLACE_OFFLINE") }
+	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) { o.RequestID = "req-12345678" }))
+	if ExitCode(err) != marketplaceExitUnknown || result.Reason != "operation_record_missing" || !strings.Contains(result.Message, "could not resolve") {
+		t.Fatalf("result %+v exit %d", result, ExitCode(err))
+	}
+	onlyReads(t, api)
+
+	unknown := followOnly(t)
+	unknown.status = recordMissing
+	unknown.plugin = func(string) (any, error) { return nil, apiRefusal(404, "MARKETPLACE_PLUGIN_NOT_FOUND") }
+	result, err = runMarketplaceInstall(context.Background(), unknown, io.Discard, fastOptions(func(o *marketplaceInstallOptions) { o.RequestID = "req-12345678" }))
+	if ExitCode(err) != 3 || result.Code != "MARKETPLACE_PLUGIN_NOT_FOUND" {
+		t.Fatalf("unknown plugin: result %+v exit %d", result, ExitCode(err))
+	}
+	onlyReads(t, unknown)
 }
 
 func TestMarketplaceInstallResumeReadFailureIsAnUnknownOutcome(t *testing.T) {
@@ -440,59 +552,43 @@ func TestMarketplaceInstallResumeReadFailureIsAnUnknownOutcome(t *testing.T) {
 		apiRefusal(503, "MARKETPLACE_OFFLINE"),
 		apiRefusal(401, "MARKETPLACE_ACCOUNT_AUTH_REQUIRED"),
 	} {
-		api := &fakeMarketplaceAPI{t: t, prepare: noPrepare(t)}
+		api := followOnly(t)
 		api.status = func(int, string) (any, error) { return nil, failure }
 		result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
 			o.Selector = "mp-signals"
 			o.RequestID = "req-12345678"
 		}))
-		if ExitCode(err) != marketplaceExitUnknown || result.State != "outcome_unknown" || result.State == "refused" || len(api.submits) != 0 {
+		if ExitCode(err) != marketplaceExitUnknown || result.State != "outcome_unknown" {
 			t.Fatalf("%v: result %+v exit %d", failure, result, ExitCode(err))
 		}
 		if !strings.Contains(result.Message, "get-marketplace-operation mp-signals req-12345678") {
 			t.Fatalf("%v: no status command in %q", failure, result.Message)
 		}
+		onlyReads(t, api)
 	}
 }
 
 func TestMarketplaceInstallResumeWithAnInvalidSelectorIsAUsageError(t *testing.T) {
-	api := &fakeMarketplaceAPI{t: t, prepare: noPrepare(t)}
+	api := followOnly(t)
 	api.status = func(int, string) (any, error) { return nil, apiRefusal(400, "INVALID_MARKETPLACE_PLUGIN_SELECTOR") }
 	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
 		o.Selector = "not a plugin"
 		o.RequestID = "req-12345678"
 	}))
-	if ExitCode(err) != 2 || result.State != "refused" || len(api.submits) != 0 {
+	if ExitCode(err) != 2 || result.State != "refused" {
 		t.Fatalf("result %+v exit %d", result, ExitCode(err))
 	}
-}
-
-func TestMarketplaceInstallSubmitsASuppliedRequestIDTheAppDoesNotHave(t *testing.T) {
-	api := eligibleThenRunning(t)
-	api.status = func(int, string) (any, error) {
-		return operationFixture("outcome_unknown", "operation_record_missing"), nil
-	}
-	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) {
-		o.RequestID = "req-12345678"
-		o.Wait = false
-	}))
-	if err != nil || len(api.submits) != 1 || api.submits[0]["requestId"] != "req-12345678" || result.State != "running" {
-		t.Fatalf("result %+v err %v submits %+v", result, err, api.submits)
-	}
-	if api.reads != 2 {
-		t.Fatalf("want a lookup by slug and by canonical ID before submitting, got %d reads", api.reads)
-	}
+	onlyReads(t, api)
 }
 
 func TestMarketplaceInstallResumeAfterAnInstallThatFinished(t *testing.T) {
-	api := &fakeMarketplaceAPI{t: t, prepare: func(map[string]any) (any, error) {
-		return preflightFixture(map[string]any{"state": "current", "noOp": true, "eligible": false, "preflightId": nil}), nil
-	}}
+	api := followOnly(t)
 	api.status = canonicalOnly(t, func(int) (any, error) { return operationFixture("succeeded", ""), nil })
 	result, err := runMarketplaceInstall(context.Background(), api, io.Discard, fastOptions(func(o *marketplaceInstallOptions) { o.RequestID = "req-12345678" }))
-	if err != nil || result.State != "succeeded" || len(api.submits) != 0 {
+	if err != nil || result.State != "succeeded" {
 		t.Fatalf("result %+v err %v", result, err)
 	}
+	onlyReads(t, api)
 }
 
 // The tests below run the real command through the root command, the
@@ -590,6 +686,26 @@ func TestInstallMarketplacePluginCommandRefusalAndUsage(t *testing.T) {
 	out, err := runRoot(t, app, "install-marketplace-plugin", "com.realtimex.signals", "--json")
 	if ExitCode(err) != 3 || !strings.Contains(out, "OWNED_PLUGIN_NOT_FOUND") || len(app.requests) != 1 {
 		t.Fatalf("exit %d out %s requests %v", ExitCode(err), out, app.requests)
+	}
+
+	// Following a request through the root command and the generated client:
+	// with no record in the app, it exits 8 and sends no POST.
+	followed := &fakeApp{}
+	followed.handle = func(w http.ResponseWriter, r *http.Request, body string) {
+		switch {
+		case r.Method != http.MethodGet:
+			t.Fatalf("following a request sent %s %s", r.Method, r.URL.Path)
+		case strings.HasPrefix(r.URL.Path, "/get-marketplace-operation/"):
+			writeJSONResponse(w, 200, operationFixture("outcome_unknown", "operation_record_missing"))
+		case strings.HasPrefix(r.URL.Path, "/get-marketplace-plugin/"):
+			writeJSONResponse(w, 200, map[string]any{"success": true, "plugin": map[string]any{"pluginId": "mp-signals"}})
+		default:
+			writeJSONResponse(w, 404, map[string]any{"success": false, "code": "NOT_FOUND", "error": "no route"})
+		}
+	}
+	out, err = runRoot(t, followed, "install-marketplace-plugin", "mp-signals", "--request-id", "req-12345678", "--update", "--wait", "--json")
+	if ExitCode(err) != marketplaceExitUnknown || !strings.Contains(out, "operation_record_missing") {
+		t.Fatalf("follow: exit %d out %s requests %v", ExitCode(err), out, followed.requests)
 	}
 
 	for _, args := range [][]string{
