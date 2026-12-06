@@ -144,6 +144,17 @@ test('assigns the Marketplace commands and documents install-marketplace-plugin'
   assert.match(rendered, /Never start it again with a new request ID/);
   assert.match(rendered, /--request-id <requestId> --wait/);
   assert.match(rendered, /Never use `install-plugin` or a local path for a Marketplace plugin/);
+  assert.match(rendered, /`OWNED_PLUGIN_NOT_FOUND`/);
+  assert.match(rendered, /`MARKETPLACE_ACCOUNT_AUTH_REQUIRED`/);
+
+  // The exit codes in the guidance are the ones the command returns.
+  const go = readFileSync(new URL('./pp-cli-go/marketplace_install.go', import.meta.url), 'utf8');
+  const unknown = go.match(/marketplaceExitUnknown\s*=\s*(\d+)/)[1];
+  const stillRunning = go.match(/marketplaceExitStillRunning\s*=\s*(\d+)/)[1];
+  assert.match(rendered, new RegExp(`exit ${unknown} \\(outcome unknown\\)`));
+  assert.match(rendered, new RegExp(`exit ${stillRunning} \\(stopped waiting\\)`));
+  assert.match(rendered, /Exit 6 \(`attention`\)/);
+  assert.match(go, /case "attention":[^}]*?partialFailureErr\(/); // the generated CLI's exit 6
 });
 
 test('fails generation when a CLI operation has no skill owner', () => {
