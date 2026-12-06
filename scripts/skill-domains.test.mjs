@@ -369,3 +369,23 @@ test('renders the complete Delegate command catalog into one focused skill', () 
     operationIds.length
   );
 });
+
+// rtgit #3686: a reasoning effort chosen for one terminal launch.
+test('renders terminal-agent effort guidance', () => {
+  const terminal = DOMAIN_SKILLS.find(
+    ({ name }) => name === 'realtimex-terminal-agents'
+  );
+  const markdown = `# Generated\n\n## Command Reference\n\n**open-terminal-session** — Open terminal session\n\n- \`realtimex-pp-cli open-terminal-session\`\n\n## Agent Mode\n`;
+  const rendered = renderDomainSkill(
+    terminal,
+    [{ operationId: 'openTerminalSession', commandName: 'open-terminal-session' }],
+    parseCommandReference(markdown),
+    '9.8.7'
+  );
+
+  assert.match(rendered, /read the model's `efforts` from `list-terminal-agents --agent`/);
+  assert.match(rendered, /`open-terminal-session --agent-name <agent> --model-id <modelId> --effort <value> --agent`/);
+  assert.match(rendered, /Omit `--effort` to keep the agent's own effort/);
+  assert.match(rendered, /refused with `INVALID_EFFORT`.*for an unlisted value, `supportedValues`.*no session is created/);
+  assert.match(rendered, /`list-terminal-sessions` reports `assistantAgent.effort`: the effort the session was actually started with/);
+});
