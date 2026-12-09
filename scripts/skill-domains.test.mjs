@@ -236,6 +236,34 @@ test('leaves Human question operations to the app-owned Human requests skill', (
   assert.ok(!sdkSkillNames.includes('realtimex-human-requests'));
 });
 
+test('leaves peer operations to the app-owned Desktop Messaging skill', () => {
+  const peers = [
+    ['/cli/peer-send', 'post', 'peerSend'],
+    ['/cli/peer-reply', 'post', 'peerReply'],
+    ['/cli/peer-status', 'get', 'peerStatus'],
+    ['/cli/peer-task-dispatch', 'post', 'peerTaskDispatch'],
+  ];
+  const paths = {
+    '/cli/list-workspaces': { get: operation('listWorkspaces', 'Workspaces') },
+  };
+  for (const [pathname, method, operationId] of peers) {
+    paths[pathname] = { [method]: operation(operationId, 'Peers') };
+  }
+
+  const { domains, pluginOwned } = assignOperationsToDomains({ paths });
+
+  assert.deepEqual(
+    pluginOwned.map(({ commandName, owner }) => [commandName, owner]),
+    peers.map(([pathname]) => [pathname.slice('/cli/'.length), 'com.realtimex.moderator-sdk/realtimex-peers'])
+  );
+  assert.deepEqual(
+    [...domains.values()].flat().map(({ operationId }) => operationId),
+    ['listWorkspaces']
+  );
+  const sdkSkillNames = [ROUTER_SKILL.name, ...DOMAIN_SKILLS.map(({ name }) => name)];
+  assert.ok(!sdkSkillNames.includes('realtimex-peers'));
+});
+
 test('fails generation when a Memory operation also carries an SDK skill tag', () => {
   assert.throws(
     () =>
