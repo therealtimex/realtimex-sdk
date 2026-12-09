@@ -7,6 +7,7 @@ import {
   ROUTER_SKILL,
   assignOperationsToDomains,
   commandNameForOperation,
+  domainsToRender,
   parseCommandReference,
   renderDomainSkill,
   renderRouterSkill,
@@ -506,4 +507,82 @@ test('renders terminal-agent effort guidance', () => {
   assert.match(rendered, /Omit `--effort` to keep the agent's own effort/);
   assert.match(rendered, /refused with `INVALID_EFFORT`.*for an unlisted value, `supportedValues`.*no session is created/);
   assert.match(rendered, /`list-terminal-sessions` reports `assistantAgent.effort`: the effort the session was actually started with/);
+});
+
+// realtimex-ai-app#3780: the forge connection commands get their own skill,
+// whose rules keep the write-only token out of chat, commands and dry runs.
+const FORGE_OPERATIONS = [
+  ['/cli/list-forge-connections', 'get', 'listForgeConnections'],
+  ['/cli/create-forge-connection', 'post', 'createForgeConnection'],
+  ['/cli/verify-forge-connection/{id}', 'post', 'verifyForgeConnection'],
+  ['/cli/delete-forge-connection/{id}', 'delete', 'deleteForgeConnection'],
+];
+
+test('assigns the Forge Connections commands to the forge connections skill with its token rules', () => {
+  const paths = {
+    '/cli/list-workspaces': { get: operation('listWorkspaces', 'Workspaces') },
+  };
+  for (const [pathname, method, operationId] of FORGE_OPERATIONS) {
+    paths[pathname] = { [method]: operation(operationId, 'Forge Connections') };
+  }
+
+  const { domains } = assignOperationsToDomains({ paths });
+  const forge = domains.get('realtimex-forge-connections');
+  assert.deepEqual(
+    forge.map(({ commandName }) => commandName),
+    [
+      'list-forge-connections',
+      'create-forge-connection',
+      'verify-forge-connection',
+      'delete-forge-connection',
+    ]
+  );
+
+  const markdown = `# Generated\n\n## Command Reference\n\n${forge
+    .map(({ commandName }) => `**${commandName}** — ${commandName}\n\n- \`realtimex-pp-cli ${commandName}\``)
+    .join('\n\n')}\n\n## Agent Mode\n`;
+  const domain = DOMAIN_SKILLS.find(({ name }) => name === 'realtimex-forge-connections');
+  const rendered = renderDomainSkill(domain, forge, parseCommandReference(markdown), '9.8.7');
+
+  assert.match(rendered, /name: realtimex-forge-connections/);
+  assert.match(rendered, /\*\*verify-forge-connection\*\*/);
+  assert.match(rendered, /Never ask the Human to paste a token into chat/);
+  assert.match(rendered, /never run `create-forge-connection` with `--dry-run`/);
+  assert.match(rendered, /--token "\$\(gh auth token --hostname <host>\)"/);
+  assert.match(rendered, /--token "\$\(glab config get token --host <host>\)"/);
+  assert.match(rendered, /rtxexec --secret token=secret:\/\/<name>#apiToken -- realtimex-pp-cli create-forge-connection/);
+  assert.match(rendered, /`delete-forge-connection <id> --confirm-destructive true --agent`/);
+  assert.match(renderRouterSkill('9.8.7'), /`realtimex-forge-connections`/);
+  assert.match(ROUTER_SKILL.description, /forge-connection/);
+});
+
+test('leaves a skill the spec does not carry yet out of the release, router included', () => {
+  const { domains: withoutForge } = assignOperationsToDomains({
+    paths: { '/cli/list-workspaces': { get: operation('listWorkspaces', 'Workspaces') } },
+  });
+
+  const rendered = domainsToRender(withoutForge);
+  const names = rendered.map(({ name }) => name);
+  assert.ok(!names.includes('realtimex-forge-connections'));
+  // Only a marked domain is skipped: an unmarked empty domain stays, so its
+  // render still fails the release.
+  assert.deepEqual(
+    names,
+    DOMAIN_SKILLS.filter(({ skipWhenSpecHasNoOperations }) => !skipWhenSpecHasNoOperations).map(
+      ({ name }) => name
+    )
+  );
+  const channels = DOMAIN_SKILLS.find(({ name }) => name === 'realtimex-channels');
+  assert.throws(
+    () => renderDomainSkill(channels, withoutForge.get('realtimex-channels'), new Map(), '9.8.7'),
+    /realtimex-channels has no generated command blocks/
+  );
+  assert.doesNotMatch(renderRouterSkill('9.8.7', rendered), /realtimex-forge-connections/);
+
+  const paths = {};
+  for (const [pathname, method, operationId] of FORGE_OPERATIONS) {
+    paths[pathname] = { [method]: operation(operationId, 'Forge Connections') };
+  }
+  const { domains: withForge } = assignOperationsToDomains({ paths });
+  assert.ok(domainsToRender(withForge).some(({ name }) => name === 'realtimex-forge-connections'));
 });
