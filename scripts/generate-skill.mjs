@@ -30,6 +30,7 @@ import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import {
   DOMAIN_SKILLS,
+  domainsToRender,
   ROUTER_SKILL,
   assignOperationsToDomains,
   parseCommandReference,
@@ -408,15 +409,22 @@ function packageSkills() {
     throw new Error(`Generated commands have no skill owner: ${unassignedCommands.join(', ')}`);
   }
 
+  const renderedDomains = domainsToRender(assignments);
+  for (const domain of DOMAIN_SKILLS.filter((domain) => !renderedDomains.includes(domain))) {
+    console.log(`  skipped ${domain.name}: the spec has no ${domain.tags.join(', ')} operations`);
+  }
+
   fs.rmSync(OUT_ROOT, { recursive: true, force: true });
-  for (const dir of outputDirs) fs.mkdirSync(dir, { recursive: true });
+  for (const name of [ROUTER_SKILL.name, ...renderedDomains.map((domain) => domain.name)]) {
+    fs.mkdirSync(path.join(OUT_ROOT, name), { recursive: true });
+  }
   fs.writeFileSync(
     path.join(OUT_DIR, 'SKILL.md'),
-    renderRouterSkill(SDK_VERSION)
+    renderRouterSkill(SDK_VERSION, renderedDomains)
   );
   console.log(`  generated ${rel(path.join(OUT_DIR, 'SKILL.md'))}`);
 
-  for (const domain of DOMAIN_SKILLS) {
+  for (const domain of renderedDomains) {
     const domainDir = path.join(OUT_ROOT, domain.name);
     fs.writeFileSync(
       path.join(domainDir, 'SKILL.md'),

@@ -4,7 +4,7 @@ export const ROUTER_SKILL = {
   name: 'realtimex-moderator-sdk',
   title: 'RealTimeX Moderator SDK Router',
   description:
-    'Route RealTimeX API work to the focused workspace (including agent email and sign-up codes), terminal-agent, browser-session, local-app, heartbeat, automation-flow, artifact, channel, webhook, secret-management, Delegate-authority, or plugin-and-skill capability. Use when a request spans capabilities or the correct RealTimeX skill is unclear.',
+    'Route RealTimeX API work to the focused workspace (including agent email and sign-up codes), terminal-agent, browser-session, local-app, heartbeat, automation-flow, artifact, channel, webhook, forge-connection, secret-management, Delegate-authority, or plugin-and-skill capability. Use when a request spans capabilities or the correct RealTimeX skill is unclear.',
 };
 
 export const DOMAIN_SKILLS = [
@@ -185,6 +185,25 @@ export const DOMAIN_SKILLS = [
     ],
   },
   {
+    name: 'realtimex-forge-connections',
+    title: 'RealTimeX Forge Connections',
+    description:
+      'List, add, check and remove the GitHub and GitLab connections RealTimeX uses to read issues and open merge requests. Use when a loop or task needs a repository on a host that has no working connection.',
+    // realtimex-ai-app#3780. The app spec carries these operations from the
+    // release that adds this skill to the moderator-sdk plugin. A release built
+    // from an older spec leaves the skill out instead of failing.
+    tags: ['Forge Connections'],
+    skipWhenSpecHasNoOperations: true,
+    guidance: [
+      'Run `list-forge-connections` first and match the repository host exactly. A host has at most one connection: if it is listed, use it, and if its `lastError` or `tokenError` is set, run `verify-forge-connection <id>` before asking for a new token.',
+      'A forge token is write-only: no command returns it. Never ask the Human to paste a token into chat, never type one into a command or a file, and never run `create-forge-connection` with `--dry-run`, which prints the request.',
+      'If the Human is signed in to the host with `gh` or `glab` (`gh auth status --hostname <host>`, `glab auth status --hostname <host>`), ask whether to use that sign-in, then pass it without reading it: `create-forge-connection --provider github --host <host> --token "$(gh auth token --hostname <host>)" --agent`, or `--provider gitlab --host <host> --token "$(glab config get token --host <host>)" --agent`.',
+      'Otherwise ask the Human to save the token as a RealTimeX secret (Settings > Secrets, a Login with the API key / Token field) and tell you its name, then run `rtxexec --secret token=secret://<name>#apiToken -- realtimex-pp-cli create-forge-connection --provider <github|gitlab> --host <host> --token {{token}} --agent`. The Human can also add the connection in Settings > Git forges.',
+      '`create-forge-connection` checks the token with the host and saves nothing when the host refuses it (`FORGE_AUTH_INVALID`). A 409 means the host already has a connection: use or verify that one. A refused, revoked or expired token needs a new one from the Human; do not retry with the same token.',
+      'Delete a connection only when the Human asks for it, with `delete-forge-connection <id> --confirm-destructive true --agent`. Loops and workspaces that use that host lose access until it is connected again.',
+    ],
+  },
+  {
     name: 'realtimex-plugin-and-skill',
     title: 'RealTimeX Plugins and Skills',
     description:
@@ -341,6 +360,19 @@ export function assignOperationsToDomains(spec, prefix = '/cli') {
   return { domains: assignments, pluginOwned };
 }
 
+/**
+ * The domain skills a release renders. A domain marked
+ * skipWhenSpecHasNoOperations is left out when the spec has none of its
+ * operations yet; any other domain is kept, so renderDomainSkill still fails
+ * when it has none.
+ */
+export function domainsToRender(assignments, domains = DOMAIN_SKILLS) {
+  return domains.filter(
+    (domain) =>
+      !domain.skipWhenSpecHasNoOperations || (assignments.get(domain.name) || []).length > 0
+  );
+}
+
 export function parseCommandReference(markdown) {
   const section = markdown.match(/(?:^|\n)## Command Reference\s*\n([\s\S]*?)(?=\n## |$)/);
   if (!section) throw new Error('Generated Printing Press skill has no Command Reference section.');
@@ -388,8 +420,8 @@ export function renderDomainSkill(domain, operations, commandBlocks, version) {
   return `${renderFrontmatter(domain)}\n\n# ${domain.title}\n\n${domain.description}\n\n${renderSharedUsage(version)}\n\n## Command reference\n\n${selectedBlocks.join('\n\n')}\n\n## Domain rules\n\n${domain.guidance.map((rule) => `- ${rule}`).join('\n')}\n\n## Shared constraints\n\n- Run documented commands with \`--agent\`.\n- Use exact identifiers returned by \`prepare\` or the relevant list/get command; do not guess values.\n- Do not bypass the CLI with raw HTTP calls. If a required operation is absent, report that limitation.\n- Ask one concise clarification when required target context is missing or ambiguous.\n`;
 }
 
-export function renderRouterSkill(version) {
-  const rows = DOMAIN_SKILLS.map(
+export function renderRouterSkill(version, domains = DOMAIN_SKILLS) {
+  const rows = domains.map(
     (domain) => `| \`${domain.name}\` | ${domain.description} |`
   ).join('\n');
   return `${renderFrontmatter(ROUTER_SKILL)}\n\n# ${ROUTER_SKILL.title}\n\nUse this router to select the smallest RealTimeX skill that owns the requested operation. Load more than one focused skill only when the request crosses domains.\n\n${renderSharedUsage(version)}\n\n## Skill routing\n\n| Skill | Use for |\n| --- | --- |\n${rows}\n\n## Cross-domain requests\n\n1. Resolve the current workspace or thread with \`prepare --agent\` when needed.\n2. Execute read/discovery operations before dependent mutations.\n3. Pass exact server-returned identifiers between focused skills.\n4. Keep destructive actions explicit and confirm the target before execution.\n\nThe focused skills contain the command references and domain-specific safety rules. This router intentionally does not duplicate their full command inventory.\n`;
