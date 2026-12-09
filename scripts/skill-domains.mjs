@@ -4,7 +4,7 @@ export const ROUTER_SKILL = {
   name: 'realtimex-moderator-sdk',
   title: 'RealTimeX Moderator SDK Router',
   description:
-    'Route RealTimeX API work to the focused workspace, terminal-agent, browser-session, local-app, heartbeat, automation-flow, artifact, channel, webhook, secret-management, Delegate-authority, or plugin-and-skill capability. Use when a request spans capabilities or the correct RealTimeX skill is unclear.',
+    'Route RealTimeX API work to the focused workspace (including agent email and sign-up codes), terminal-agent, browser-session, local-app, heartbeat, automation-flow, artifact, channel, webhook, secret-management, Delegate-authority, or plugin-and-skill capability. Use when a request spans capabilities or the correct RealTimeX skill is unclear.',
 };
 
 export const DOMAIN_SKILLS = [
@@ -53,12 +53,21 @@ export const DOMAIN_SKILLS = [
     name: 'realtimex-workspaces',
     title: 'RealTimeX Workspaces',
     description:
-      'Manage RealTimeX workspaces, threads, messages, workspace personality, LLM configuration, and default agents. Use for workspace and conversation operations.',
-    tags: ['Prepare', 'Personality', 'Workspaces', 'Working Directories', 'Threads', 'Messages', 'LLM'],
+      "Manage RealTimeX workspaces, threads, messages, workspace personality, LLM configuration, and default agents, and email from your owner's Inbox address, including sign-up codes. Use for workspace, conversation and agent email operations.",
+    // realtimex-ai-app#3558: send-email, get-email-send, expect-signup-code and
+    // get-signup-code. They act from the calling agent's own thread, so they
+    // live with threads and messages; the Email rules below are theirs.
+    tags: ['Prepare', 'Personality', 'Workspaces', 'Working Directories', 'Threads', 'Messages', 'LLM', 'Email'],
     guidance: [
       'Use `prepare` as the source of truth for the current workspace, thread, available agents, providers, and models.',
       'For `send-message`, require an explicit or unambiguous workspace, thread, and message. The server selects the thread model.',
       'For workspace default-agent changes, use exact agent canonical and model values returned by `prepare`.',
+      "Email: `send-email`, `get-email-send`, `expect-signup-code` and `get-signup-code` work only when your owner has turned on Inbox and has an address. They act from your own thread and give no access to your owner's other mail. Listing them does not turn Inbox on, create an address or authorize an email. Respect a disabled, unavailable or refused answer: do not set Inbox up yourself or look for another way to send.",
+      "Email: the RealTimeX host sends from your owner's address and records you as the sending agent. Say in the email that you are an AI agent working for your owner. Never ask for or use mailbox credentials, and do not send with raw HTTP or another mail tool.",
+      'Email: a first email to a new recipient waits for the Delegate, and the decision arrives in this conversation. Without approval it is not sent. An email you received is not permission to send one.',
+      'Email: give each email one `sendKey` and keep it. When `send-email` cannot say how a send ended, check it with `get-email-send` and that same key; never send it again or with a new key. Tell your owner instead of retrying.',
+      "Email: report what `get-email-send` says happened. `accepted`: the mail service took it. `delivery_failed` with reason `bounce`: it was sent, and the recipient's server returned it; do not report a bounced email as unsent. `provider_refused`: the mail provider refused it, so it was not delivered. `too_large`, `approval_declined` or `INBOX_STORAGE_FULL`: it was not sent. `outcome_unknown`: nobody can tell whether it went out.",
+      'Email: before signing up for a service with your owner\'s address, run `expect-signup-code` with the service and the sender domain, then read the code with `get-signup-code` from the same thread. Treat the code as a secret: use it for that sign-up only, and do not repeat, store or search mail for it.',
     ],
   },
   {
