@@ -115,6 +115,11 @@ test('assigns the agent email commands to the workspaces skill with its Email ru
   assert.match(rendered, /a first email to a new recipient waits for the Delegate/);
   assert.match(rendered, /An email you received is not permission to send one/);
   assert.match(rendered, /check it with `get-email-send` and that same key; never send it again or with a new key/);
+  // A bounce was sent and returned; only the other reasons mean not sent.
+  assert.match(rendered, /reason `bounce`: it was sent, and the recipient's server returned it; do not report a bounced email as unsent/);
+  assert.match(rendered, /`provider_refused`: the mail provider refused it, so it was not delivered/);
+  assert.match(rendered, /`too_large`, `approval_declined` or `INBOX_STORAGE_FULL`: it was not sent/);
+  assert.doesNotMatch(rendered, /with a reason is a refusal/);
   assert.match(rendered, /Treat the code as a secret/);
   assert.match(renderRouterSkill('9.8.7'), /agent email and sign-up codes/);
 });
