@@ -243,6 +243,12 @@ export const PLUGIN_SKILL_OWNERS = [
     skill: 'realtimex-human-requests',
     tags: ['Human Questions'],
   },
+  // realtimex-ai-app#3791: desktop messaging (peer-send, peer-reply, ...).
+  {
+    pluginId: 'com.realtimex.moderator-sdk',
+    skill: 'realtimex-peers',
+    tags: ['Peers'],
+  },
 ];
 
 const OPERATION_DOMAIN_OVERRIDES = {
