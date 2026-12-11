@@ -4,7 +4,7 @@ export const ROUTER_SKILL = {
   name: 'realtimex-moderator-sdk',
   title: 'RealTimeX Moderator SDK Router',
   description:
-    'Route RealTimeX API work to the focused workspace (including agent email and sign-up codes), terminal-agent, browser-session, local-app, heartbeat, automation-flow, artifact, channel, webhook, secret-management, Delegate-authority, or plugin-and-skill capability. Use when a request spans capabilities or the correct RealTimeX skill is unclear.',
+    'Route RealTimeX API work to the focused workspace (including agent email and sign-up codes, and showing the person what you made in the app), terminal-agent, browser-session, local-app, heartbeat, automation-flow, artifact, channel, webhook, secret-management, Delegate-authority, or plugin-and-skill capability. Use when a request spans capabilities or the correct RealTimeX skill is unclear.',
 };
 
 export const DOMAIN_SKILLS = [
@@ -53,11 +53,15 @@ export const DOMAIN_SKILLS = [
     name: 'realtimex-workspaces',
     title: 'RealTimeX Workspaces',
     description:
-      "Manage RealTimeX workspaces, threads, messages, workspace personality, LLM configuration, and default agents, and email from your owner's Inbox address, including sign-up codes. Use for workspace, conversation and agent email operations.",
+      "Manage RealTimeX workspaces, threads, messages, workspace personality, LLM configuration, and default agents, and email from your owner's Inbox address, including sign-up codes, and show the person what you made in the RealTimeX window. Use for workspace, conversation and agent email operations.",
     // realtimex-ai-app#3558: send-email, get-email-send, expect-signup-code and
     // get-signup-code. They act from the calling agent's own thread, so they
     // live with threads and messages; the Email rules below are theirs.
-    tags: ['Prepare', 'Personality', 'Workspaces', 'Working Directories', 'Threads', 'Messages', 'LLM', 'Email'],
+    // realtimex-ai-app#3779: open-in-app (App Navigation) shows the person a
+    // workspace, thread, project, loop, plugin or settings place an agent just
+    // made. Its targets start from workspaces and threads, so it lives here;
+    // the Show in app rules below are its.
+    tags: ['Prepare', 'Personality', 'Workspaces', 'Working Directories', 'Threads', 'Messages', 'LLM', 'Email', 'App Navigation'],
     guidance: [
       'Use `prepare` as the source of truth for the current workspace, thread, available agents, providers, and models.',
       'For `send-message`, require an explicit or unambiguous workspace, thread, and message. The server selects the thread model.',
@@ -68,6 +72,9 @@ export const DOMAIN_SKILLS = [
       'Email: give each email one `sendKey` and keep it. When `send-email` cannot say how a send ended, check it with `get-email-send` and that same key; never send it again or with a new key. Tell your owner instead of retrying.',
       "Email: report what `get-email-send` says happened. `accepted`: the mail service took it. `delivery_failed` with reason `bounce`: it was sent, and the recipient's server returned it; do not report a bounced email as unsent. `provider_refused`: the mail provider refused it, so it was not delivered. `too_large`, `approval_declined` or `INBOX_STORAGE_FULL`: it was not sent. `outcome_unknown`: nobody can tell whether it went out.",
       'Email: before signing up for a service with your owner\'s address, run `expect-signup-code` with the service and the sender domain, then read the code with `get-signup-code` from the same thread. Treat the code as a secret: use it for that sign-up only, and do not repeat, store or search mail for it.',
+      'Show in app: after you create or change a workspace, thread, project, loop, plugin or settings place for the person, run `open-in-app --target <kind>:<ref>` once, after it exists. Use the exact slugs or ids the creating command returned; a thread is `thread:<workspaceSlug>/<threadSlug>`.',
+      'Show in app: say only what the reply\'s `outcome` says happened. `opened`: it is on screen. `noticed`: a notice with Open waits at the top right of RealTimeX. `not_shown`: nothing appeared, so say where to find it. A `TARGET_*` or `NO_DESKTOP` refusal shows nothing: never claim it was shown, and do not retry it.',
+      'Show in app: for a `settings:<section>` target the reply\'s `target.title` is null, so name the place from your own section. It never brings the window in front of other apps; do not use it to get the person\'s attention.',
     ],
   },
   {
