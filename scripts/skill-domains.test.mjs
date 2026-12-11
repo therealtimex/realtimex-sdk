@@ -124,6 +124,46 @@ test('assigns the agent email commands to the workspaces skill with its Email ru
   assert.match(renderRouterSkill('9.8.7'), /agent email and sign-up codes/);
 });
 
+// realtimex-ai-app#3779: open-in-app carries the App Navigation tag. Without an
+// owner the SDK release stopped at generation (2.0.106), so the workspaces skill
+// owns it and carries the rules for telling the person what actually happened.
+test('assigns open-in-app to the workspaces skill with its Show in app rules', () => {
+  const paths = {
+    '/cli/list-workspaces': { get: operation('listWorkspaces', 'Workspaces') },
+    '/cli/open-in-app': { post: operation('openInApp', 'App Navigation') },
+  };
+
+  const { domains, pluginOwned } = assignOperationsToDomains({ paths });
+
+  assert.equal(skillOwnersByTag().get('App Navigation'), 'realtimex-workspaces');
+  assert.deepEqual(pluginOwned, []);
+  assert.deepEqual(
+    domains.get('realtimex-workspaces').map(({ commandName }) => commandName),
+    ['list-workspaces', 'open-in-app']
+  );
+  assert.deepEqual([...domains.values()].flat(), domains.get('realtimex-workspaces'));
+
+  const workspace = DOMAIN_SKILLS.find(({ name }) => name === 'realtimex-workspaces');
+  const markdown =
+    '# Generated\n\n## Command Reference\n\n**open-in-app** — Show the person something you just made.\n\n- `realtimex-pp-cli open-in-app`\n\n## Agent Mode\n';
+  const rendered = renderDomainSkill(
+    workspace,
+    domains.get('realtimex-workspaces').filter(({ operationId }) => operationId === 'openInApp'),
+    parseCommandReference(markdown),
+    '9.8.7'
+  );
+
+  assert.match(rendered, /\*\*open-in-app\*\*/);
+  assert.match(rendered, /description: ".*show the person what you made in the RealTimeX window/);
+  assert.match(rendered, /run `open-in-app --target <kind>:<ref>` once, after it exists/);
+  assert.match(rendered, /a thread is `thread:<workspaceSlug>\/<threadSlug>`/);
+  assert.match(rendered, /say only what the reply's `outcome` says happened/);
+  assert.match(rendered, /`noticed`: a notice with Open waits at the top right of RealTimeX/);
+  assert.match(rendered, /refusal shows nothing: never claim it was shown, and do not retry it/);
+  assert.match(rendered, /`settings:<section>` target the reply's `target.title` is null/);
+  assert.match(renderRouterSkill('9.8.7'), /showing the person what you made in the app/);
+});
+
 // rtgit #2535: the per-workspace plugin commands belong to the plugin skill,
 // which tells agents to use them instead of asking the Human.
 test('assigns the workspace plugin commands to the plugin and skill skill', () => {
