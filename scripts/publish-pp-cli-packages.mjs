@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { BUNDLE_FILE } from './pack-bundle.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
 const REGISTRY = 'https://registry.npmjs.org';
 
 function run(command, args, options = {}) {
@@ -33,10 +33,6 @@ function runResult(command, args, options = {}) {
   });
 }
 
-function readPackageJson(packageDir) {
-  return JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf-8'));
-}
-
 function npmPreflight() {
   if (!process.env.NODE_AUTH_TOKEN && !process.env.NPM_TOKEN) {
     throw new Error('NODE_AUTH_TOKEN or NPM_TOKEN is required to publish npm packages.');
@@ -45,15 +41,15 @@ function npmPreflight() {
   run('npm', ['whoami', '--registry', REGISTRY]);
 }
 
-export function publishPackage(packageDir, { execute = run, query = runResult } = {}) {
-  const packageJson = readPackageJson(packageDir);
-  const packageSpec = `${packageJson.name}@${packageJson.version}`;
-  const existing = query('npm', ['view', packageSpec, 'version', '--json', '--registry', REGISTRY], { cwd: packageDir });
+/** Publish one packed file of a bundle unless npm already has that version. */
+export function publishPackage(entry, directory, { execute = run, query = runResult } = {}) {
+  const packageSpec = `${entry.package}@${entry.version}`;
+  const existing = query('npm', ['view', packageSpec, 'version', '--json', '--registry', REGISTRY], { cwd: directory });
   if (existing.error) throw existing.error;
   let response;
   try { response = JSON.parse(existing.stdout || existing.stderr || 'null'); } catch { /* Fail closed below. */ }
   if (existing.status === 0) {
-    if (response !== packageJson.version) throw new Error(`Unexpected registry version for ${packageSpec}`);
+    if (response !== entry.version) throw new Error(`Unexpected registry version for ${packageSpec}`);
     console.log(`[publish] ${packageSpec} already exists; skipping`);
     return 'skipped';
   }
@@ -61,23 +57,27 @@ export function publishPackage(packageDir, { execute = run, query = runResult } 
   if (!['E404', 'ETARGET'].includes(code)) {
     throw new Error(`Registry lookup failed for ${packageSpec} (${code || existing.status}); not attempting publication`);
   }
-  execute('npm', ['publish', '--access', 'public', '--registry', REGISTRY], { cwd: packageDir });
+  execute('npm', ['publish', `./${entry.file}`, '--access', 'public', '--registry', REGISTRY], { cwd: directory });
   return 'published';
 }
 
-export function publishRelease(root = REPO_ROOT, publish = publishPackage) {
-  // Publish the independently versioned execution CLI before skills reference it.
-  publish(path.join(root, 'rtxexec'));
-  const packagesRoot = path.join(root, 'pp-cli', 'packages');
-  for (const entry of fs.readdirSync(packagesRoot).sort()) {
-    const packageDir = path.join(packagesRoot, entry);
-    if (fs.existsSync(path.join(packageDir, 'package.json'))) publish(packageDir);
+/**
+ * Publish the files of a GitHub release to npm, exactly as the app ships them.
+ * bundle.json lists them in publication order: rtxexec and the platform
+ * binaries before the packages that refer to them.
+ */
+export function publishBundle(directory, publish = publishPackage) {
+  const bundle = JSON.parse(fs.readFileSync(path.join(directory, BUNDLE_FILE), 'utf8'));
+  for (const entry of bundle.files) {
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(directory, entry.file))).digest('hex');
+    if (actual !== entry.sha256) throw new Error(`${entry.file} does not match ${BUNDLE_FILE}`);
   }
-  publish(path.join(root, 'pp-cli', 'main'));
-  publish(path.join(root, 'typescript'));
+  for (const entry of bundle.files) publish(entry, directory);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const directory = process.argv[2];
+  if (!directory) throw new Error('Usage: publish-pp-cli-packages.mjs <bundle directory>');
   npmPreflight();
-  publishRelease();
+  publishBundle(path.resolve(directory));
 }

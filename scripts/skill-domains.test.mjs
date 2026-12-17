@@ -366,16 +366,20 @@ test('rejects a plugin skill owner that shares an SDK skill tag or name', () => 
   }
 });
 
-test('pins the rtxexec version published from this repository', () => {
-  const { version } = JSON.parse(
-    readFileSync(new URL('../rtxexec/package.json', import.meta.url), 'utf8')
-  );
-  const pins = DOMAIN_SKILLS.flatMap(({ guidance }) =>
-    guidance.flatMap((rule) => [...rule.matchAll(/@realtimex\/rtxexec@([\w.-]*\w)/g)].map((match) => match[1]))
-  );
-
-  assert.ok(pins.length > 0);
-  assert.deepEqual(new Set(pins), new Set([version]));
+// realtimex-ai-app#3921: the app ships these tools, so no skill may send an
+// agent to npm for them.
+test('never tells an agent to install a RealTimeX package', () => {
+  const version = '9.8.7';
+  const operations = [{ commandName: 'list-things', tags: [], operationId: 'listThings' }];
+  const blocks = new Map([['list-things', '**list-things** — List things']]);
+  const rendered = DOMAIN_SKILLS.map((domain) => renderDomainSkill(domain, operations, blocks, version));
+  const texts = [...rendered, ...DOMAIN_SKILLS.flatMap(({ guidance }) => guidance || [])];
+  for (const text of texts) {
+    assert.doesNotMatch(text, /(?:npm|npx|pnpm|yarn|bun)[^`\n]*@realtimex\//);
+    assert.doesNotMatch(text, /@realtimex\/(?:rtxexec|pp-cli)@/);
+  }
+  assert.match(rendered[0], /realtimex-pp-cli` version 9\.8\.7/);
+  assert.match(rendered[0], /Never install, reinstall or upgrade it/);
 });
 
 test('renders a concise router and only the selected domain command blocks', () => {
@@ -400,7 +404,7 @@ test('renders a concise router and only the selected domain command blocks', () 
   assert.match(rendered, /name: realtimex-workspaces/);
   assert.match(rendered, /\*\*list-workspaces\*\*/);
   assert.doesNotMatch(rendered, /\*\*list-channels\*\*/);
-  assert.match(rendered, /@realtimex\/pp-cli@9\.8\.7/);
+  assert.match(rendered, /`realtimex-pp-cli` version 9\.8\.7/);
   assert.match(router, /`realtimex-heartbeat`/);
   assert.match(router, /`realtimex-artifacts`/);
   assert.match(router, /`realtimex-channels`/);

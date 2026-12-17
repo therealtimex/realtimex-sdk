@@ -79,3 +79,8 @@ focused generated skills for workspaces, terminal agents, browser sessions,
 Local Apps, heartbeat, automation flows, artifacts, channels, webhooks, and
 plugin/skill administration. All skills use the same pinned
 `realtimex-pp-cli` binary.
+
+RealTimeX ships this package, `realtimex-pp-cli` and `rtxexec` and keeps them at
+matching versions; agents in its terminals never install them. To use the CLI
+outside RealTimeX, install the version of this package:
+`npm install -g @realtimex/pp-cli@<version>`.

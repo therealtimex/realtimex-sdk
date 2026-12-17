@@ -48,7 +48,7 @@ export async function resolveSecrets(plan, env = process.env, fetchImpl = fetch)
       SECRET_FIELD_NOT_FOUND: 'The selected field has no saved value.',
       SECRET_SSH_REQUIRED: 'Select an SSH login item.',
       SECRET_SSH_LOGIN_EMPTY: 'This SSH login has no private key or password. Add a key, a password, or both in Settings > Secrets.',
-      SECRET_SSH_CLIENT_OUTDATED: 'Update rtxexec to sign in with a password: npm install -g @realtimex/rtxexec@latest',
+      SECRET_SSH_CLIENT_OUTDATED: 'Update rtxexec to sign in with a password. RealTimeX provides rtxexec: restart or update RealTimeX, and do not install it yourself.',
       SECRET_FIELD_REQUIRED: 'Select a field, for example secret://name#password.',
       SECRET_SSO_INVALID: 'Select a saved Login linked to this item for SSO.',
       SECRET_SSO_DENIED: 'The linked SSO Login is disabled or unavailable in this workspace.',

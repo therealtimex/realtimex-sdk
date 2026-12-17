@@ -30,7 +30,7 @@ export const DOMAIN_SKILLS = [
       'Use realtimex-pp-cli for secret management only. List/get responses contain metadata and references, never values.',
       'Prefer the Secrets settings screen for entering or rotating values. Never put a raw secret in a command argument, shell history, chat, or an agent-created temporary file.',
       'Secrets default to all workspaces. Set workspaceSlugs to an explicit list to restrict execution; an empty list permits no workspace. Management remains app-wide in this single-user app.',
-      'Use rtxexec only for execution. Install @realtimex/rtxexec@0.6.0 if unavailable. It uses REALTIMEX_TERMINAL_SESSION_TOKEN and the app-provided local server URL; workspace scope comes from the authenticated session.',
+      'Use rtxexec only for execution. RealTimeX provides it in every terminal session: never install or upgrade it; if it is missing, tell the owner and ask them to restart RealTimeX. It uses REALTIMEX_TERMINAL_SESSION_TOKEN and the app-provided local server URL; workspace scope comes from the authenticated session.',
       'The item kinds are login, card, identity, ssh_key and note. Login also covers token-only entries: username, password, apiToken and websites are optional. Use the built-in apiToken field for an API key/token and custom fields for additional values. Tags replace folders. Names shown to people are displayName; name/reference remains stable.',
       'Create/edit values in Settings when possible. For moderator management use --display-name and --kind with --item-stdin containing JSON {"fields":{"password":"..."},"notes":"..."} from a trusted source. Never construct raw-value JSON in an agent command. Custom field definitions use --custom-fields JSON containing name,label,type (text or hidden); their values belong in fields. Omitted fields retain their values; null or empty clears them. Omit notes to retain, use empty notes to clear. Removing a custom definition deletes its stored value.',
       'Use --tags and --websites for comma-separated metadata. Empty --tags= or --websites= clears the list. Browser use requires the destination in allowedOrigins (derived from websites by default). Old --value-stdin and --login-stdin remain compatible; do not combine stdin modes, and never use secret stdin with --dry-run.',
@@ -365,7 +365,7 @@ function renderFrontmatter(skill) {
 }
 
 function renderSharedUsage(version) {
-  return `## CLI setup\n\nThis skill uses \`realtimex-pp-cli\` version ${version}. Before using its commands:\n\n\`\`\`bash\nrealtimex-pp-cli --version\n\`\`\`\n\nIf it is missing or does not report \`realtimex-pp-cli ${version}\`, install the pinned version:\n\n\`\`\`bash\nnpm install -g @realtimex/pp-cli@${version}\n\`\`\`\n\nFor requests about the current workspace or thread, resolve context first:\n\n\`\`\`bash\nrealtimex-pp-cli prepare --agent\n\`\`\``;
+  return `## CLI setup\n\nThis skill uses \`realtimex-pp-cli\` version ${version}:\n\n\`\`\`bash\nrealtimex-pp-cli --version\n\`\`\`\n\nRealTimeX provides this command in every terminal session and keeps it at the right version. Never install, reinstall or upgrade it, with npm or any other way. If it is missing or reports another version, tell the owner and ask them to restart RealTimeX, which puts it back. Outside RealTimeX, the package README explains the setup.\n\nFor requests about the current workspace or thread, resolve context first:\n\n\`\`\`bash\nrealtimex-pp-cli prepare --agent\n\`\`\``;
 }
 
 export function renderDomainSkill(domain, operations, commandBlocks, version) {
