@@ -79,7 +79,7 @@ jobs:
         working-directory: .
         env:
           CPP_VERSION: v4.20.1
-          CPP_SHA256: ''
+          CPP_SHA256: '01834bb7b3e283cb2f0cad9c8d9d8657e778eac7676ddde330e9e87ed8e6fae3'
           SURF_VERSION: v1.0.256
           GOTOOLCHAIN: auto
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
