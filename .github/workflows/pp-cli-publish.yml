@@ -1,3 +1,11 @@
+# Builds @realtimex/sdk, @realtimex/pp-cli and @realtimex/rtxexec once and
+# attaches the files to a GitHub release. The RealTimeX app ships those files
+# (realtimex-ai-app#3921). npm gets the same files afterwards, in its own job:
+# an npm failure never affects the GitHub release or an app release.
+#
+# The app's MR pipeline runs it with publish_npm=false, so the files exist
+# before the MR merges. After the merge the app dispatches it with release_tag
+# set, which only publishes that release's files to npm.
 name: Publish @realtimex SDK, PP CLI and rtxexec
 
 on:
@@ -8,23 +16,37 @@ on:
         required: false
         default: ''
       openapi_url:
-        description: 'Required URL to download the OpenAPI spec used for CLI/skill generation.'
-        required: true
+        description: 'URL of the OpenAPI spec used for CLI/skill generation. Required unless release_tag is set.'
+        required: false
         default: ''
       openapi_sha256:
         description: 'Optional SHA256 digest for the downloaded OpenAPI spec.'
         required: false
         default: ''
+      publish_npm:
+        description: 'Also publish to npm after the GitHub release.'
+        type: boolean
+        required: false
+        default: true
+      release_tag:
+        description: 'Publish the files of this existing GitHub release to npm; nothing is built.'
+        required: false
+        default: ''
 permissions:
   contents: write
 
+# One run per build or publication. A shared group would drop a waiting run
+# when a third one arrives.
 concurrency:
-  group: publish-pp-cli-${{ github.ref }}
+  group: publish-pp-cli-${{ inputs.release_tag || format('{0}-{1}-{2}', inputs.version, inputs.openapi_sha256, github.sha) }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  release:
+    if: inputs.release_tag == ''
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pack.outputs.tag }}
     defaults:
       run:
         working-directory: typescript
@@ -48,17 +70,33 @@ jobs:
       # github.com/enetx/surf v1.0.199, which needs github.com/enetx/http3
       # v1.0.7. That module was removed from GitHub and from the Go module
       # proxy on 2026-11-28, so `go install ...@v4.20.1` can't resolve it.
-      # Build the same release from the proxy's source with the current surf,
-      # which no longer uses http3. surf needs Go 1.27; GOTOOLCHAIN=auto
-      # fetches it for this build only (the CLI below still builds with 1.26).
+      # We keep our own built copy as a release asset of this repository and
+      # use it when its SHA-256 matches. Without it, build the same release
+      # from the proxy's source with the current surf, which no longer uses
+      # http3. surf needs Go 1.27; GOTOOLCHAIN=auto fetches it for this build
+      # only (the CLI below still builds with 1.26).
       - name: Install cli-printing-press
         working-directory: .
         env:
           CPP_VERSION: v4.20.1
+          CPP_SHA256: ''
           SURF_VERSION: v1.0.256
           GOTOOLCHAIN: auto
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          TOOLS_TAG="tools-cli-printing-press-${CPP_VERSION}"
+          ASSET="cli-printing-press-linux-x64"
+          BIN="$(go env GOPATH)/bin/cli-printing-press"
+          mkdir -p "$(dirname "${BIN}")" "${RUNNER_TEMP}/tools"
+          if [ -n "${CPP_SHA256}" ] \
+            && gh release download "${TOOLS_TAG}" --pattern "${ASSET}" --dir "${RUNNER_TEMP}/tools" \
+            && echo "${CPP_SHA256}  ${RUNNER_TEMP}/tools/${ASSET}" | sha256sum --check; then
+            install -m 755 "${RUNNER_TEMP}/tools/${ASSET}" "${BIN}"
+            "${BIN}" --help > /dev/null
+            exit 0
+          fi
+          echo "::warning::No matching stored cli-printing-press; building it from source."
           SRC="${RUNNER_TEMP}/cli-printing-press"
           mkdir -p "${SRC}"
           curl -fsSL "https://proxy.golang.org/github.com/mvanhorn/cli-printing-press/v4/@v/${CPP_VERSION}.zip" -o "${SRC}.zip"
@@ -70,8 +108,16 @@ jobs:
           done
           GOFLAGS=-mod=mod go get "github.com/enetx/surf@${SURF_VERSION}"
           GOFLAGS=-mod=mod go mod tidy
-          go build -o "$(go env GOPATH)/bin/cli-printing-press" ./cmd/cli-printing-press
-          "$(go env GOPATH)/bin/cli-printing-press" --help > /dev/null
+          CGO_ENABLED=0 go build -trimpath -o "${BIN}" ./cmd/cli-printing-press
+          "${BIN}" --help > /dev/null
+          cp "${BIN}" "${RUNNER_TEMP}/tools/${ASSET}"
+          sha256sum "${RUNNER_TEMP}/tools/${ASSET}"
+          cd "${GITHUB_WORKSPACE}"
+          if ! gh release view "${TOOLS_TAG}" >/dev/null 2>&1; then
+            gh release create "${TOOLS_TAG}" "${RUNNER_TEMP}/tools/${ASSET}" --prerelease --latest=false \
+              --target "${GITHUB_SHA}" --title "cli-printing-press ${CPP_VERSION} (build tool)" \
+              --notes "Built by this repository's release workflow. Pin its SHA-256 as CPP_SHA256 there."
+          fi
 
       - name: Apply workflow inputs
         working-directory: .
@@ -107,6 +153,7 @@ jobs:
             CURL_ARGS=(-H "PRIVATE-TOKEN: ${OPENAPI_DOWNLOAD_TOKEN}" "${CURL_ARGS[@]}")
           fi
           curl "${CURL_ARGS[@]}"
+          echo "OPENAPI_ACTUAL_SHA256=$(sha256sum openapi.json | awk '{print $1}')" >> "${GITHUB_ENV}"
 
           if [ -n "${OPENAPI_SHA256}" ]; then
             ACTUAL="$(sha256sum openapi.json | awk '{print $1}')"
@@ -116,26 +163,17 @@ jobs:
               exit 1
             fi
           fi
-      - name: Resolve publish version
+
+      - name: Resolve version
         id: version
         working-directory: .
         run: |
-          VERSION="$(node -p "require('./typescript/package.json').version")"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=v${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "rtxexec_version=$(node -p "require('./rtxexec/package.json').version")" >> "$GITHUB_OUTPUT"
-
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ] && [ "${GITHUB_REF_NAME}" != "${VERSION}" ]; then
-              echo "Tag ${GITHUB_REF_NAME} does not match package version ${VERSION}" >&2
-              exit 1
-            fi
-          fi
+          echo "version=$(node -p "require('./typescript/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Verify rtxexec and publication behavior
         working-directory: .
         run: |
-          node --test scripts/publish-pp-cli-packages.test.mjs
+          node --test scripts/publish-pp-cli-packages.test.mjs scripts/pack-bundle.test.mjs scripts/skill-domains.test.mjs
           npm --prefix rtxexec test
           cd rtxexec
           npm pack --dry-run
@@ -168,51 +206,68 @@ jobs:
 
           SKILL_DIR="typescript/skills/realtimex-moderator-sdk"
           test -f "${SKILL_DIR}/SKILL.md"
-          grep "npm install -g @realtimex/pp-cli@${VERSION}" "${SKILL_DIR}/SKILL.md"
-          grep "realtimex-pp-cli ${VERSION}" "${SKILL_DIR}/SKILL.md"
+          grep "version ${VERSION}" "${SKILL_DIR}/SKILL.md"
+          # RealTimeX ships these tools; an agent must never install them.
+          if grep -rnE "(npm|npx|pnpm|yarn|bun)[^\`]*@realtimex/" typescript/skills; then
+            echo "A generated skill tells agents to install a RealTimeX package." >&2
+            exit 1
+          fi
 
-      - name: Publish rtxexec, SDK and PP CLI packages
-        run: npm run pp-cli:publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Pack release files
+        id: pack
+        working-directory: .
+        run: |
+          set -euo pipefail
+          node scripts/pack-bundle.mjs --out release-assets/bundle \
+            --openapi-sha256 "${OPENAPI_ACTUAL_SHA256}" --sdk-commit "${GITHUB_SHA}"
+          echo "tag=$(node -p "require('./release-assets/bundle/bundle.json').tag")" >> "$GITHUB_OUTPUT"
+
+      # The tag names the version, the spec and this commit, and the app pins
+      # the files by SHA-256: an existing release is never changed. gh uploads
+      # every file before it makes the release visible.
       - name: Create GitHub release
         working-directory: .
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          RELEASE_TAG: ${{ steps.pack.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
-          RTXEXEC_VERSION: ${{ steps.version.outputs.rtxexec_version }}
-          OPENAPI_SHA256: ${{ inputs.openapi_sha256 }}
         run: |
           set -euo pipefail
-
-          NOTES_FILE="release-notes.md"
-          {
-            echo "Published RealtimeX SDK and Printing Press CLI ${VERSION}."
-            echo ""
-            echo "Packages:"
-            echo "- @realtimex/rtxexec@${RTXEXEC_VERSION}"
-            echo "- @realtimex/sdk@${VERSION}"
-            echo "- @realtimex/pp-cli@${VERSION}"
-            echo "- @realtimex/pp-cli-darwin-x64@${VERSION}"
-            echo "- @realtimex/pp-cli-darwin-arm64@${VERSION}"
-            echo "- @realtimex/pp-cli-linux-x64@${VERSION}"
-            echo "- @realtimex/pp-cli-linux-arm64@${VERSION}"
-            echo "- @realtimex/pp-cli-win32-x64@${VERSION}"
-            echo "- @realtimex/pp-cli-win32-arm64@${VERSION}"
-            if [ -n "${OPENAPI_SHA256}" ]; then
-              echo ""
-              echo "OpenAPI SHA256: ${OPENAPI_SHA256}"
-            fi
-          } > "${NOTES_FILE}"
-
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" \
-              --title "@realtimex/sdk and @realtimex/pp-cli ${VERSION}" \
-              --notes-file "${NOTES_FILE}"
-          else
-            gh release create "${RELEASE_TAG}" \
-              --target "${GITHUB_SHA}" \
-              --title "@realtimex/sdk and @realtimex/pp-cli ${VERSION}" \
-              --notes-file "${NOTES_FILE}"
+            echo "${RELEASE_TAG} already exists; keeping its files."
+            exit 0
           fi
+          {
+            echo "RealTimeX SDK, CLI and rtxexec for ${VERSION}, as shipped in the RealTimeX app."
+            echo ""
+            node -e "for (const f of require('./release-assets/bundle/bundle.json').files) console.log('- ' + f.package + '@' + f.version + ' \`' + f.sha256 + '\`')"
+            echo ""
+            echo "OpenAPI SHA256: ${OPENAPI_ACTUAL_SHA256}"
+          } > release-notes.md
+          gh release create "${RELEASE_TAG}" release-assets/bundle/* --prerelease --latest=false \
+            --target "${GITHUB_SHA}" \
+            --title "@realtimex/sdk, @realtimex/pp-cli ${VERSION} and rtxexec" \
+            --notes-file release-notes.md
+
+  npm:
+    needs: release
+    if: ${{ !cancelled() && (inputs.release_tag != '' || (inputs.publish_npm && needs.release.result == 'success')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish the release files to npm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "${RELEASE_TAG}" --dir bundle
+          node scripts/publish-pp-cli-packages.mjs bundle

@@ -1427,7 +1427,7 @@ process.exit(result.status == null ? 1 : result.status);
 
   fs.writeFileSync(
     path.join(mainDir, 'README.md'),
-    `# @realtimex/pp-cli\n\nInstall the RealtimeX Printing Press CLI.\n\n\`\`\`bash\nnpm install -g @realtimex/pp-cli\nrealtimex-pp-cli --version\n\`\`\`\n`
+    `# @realtimex/pp-cli\n\nThe RealTimeX CLI. RealTimeX provides it in its terminals; agents there never install it.\nTo use it elsewhere, install it from npm:\n\n\`\`\`bash\nnpm install -g @realtimex/pp-cli\nrealtimex-pp-cli --version\n\`\`\`\n`
   );
 }
 

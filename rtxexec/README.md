@@ -1,7 +1,8 @@
 # rtxexec
 
 Run local commands with secrets stored in the RealTimeX app. Node.js 20+;
-macOS, Linux, and Windows. Install with `npm install -g @realtimex/rtxexec`.
+macOS, Linux, and Windows. RealTimeX provides `rtxexec` in its terminals; agents
+there never install it. To use it elsewhere: `npm install -g @realtimex/rtxexec`.
 
 Create/manage secrets in Settings > Secrets or with the moderator
 `realtimex-pp-cli`. This package deliberately has no vault-management commands.
