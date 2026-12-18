@@ -243,6 +243,13 @@ export const PLUGIN_SKILL_OWNERS = [
     skill: 'realtimex-human-requests',
     tags: ['Human Questions'],
   },
+  // realtimex-ai-app#3778: Team Setup (list-team-templates, propose-project,
+  // start-project-loop, ...) is documented by the RealTimeX Loops skill.
+  {
+    pluginId: 'com.realtimex.loops',
+    skill: 'realtimex-loop',
+    tags: ['Team Setup'],
+  },
 ];
 
 const OPERATION_DOMAIN_OVERRIDES = {

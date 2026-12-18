@@ -335,6 +335,35 @@ test('leaves Human question operations to the app-owned Human requests skill', (
   assert.ok(!sdkSkillNames.includes('realtimex-human-requests'));
 });
 
+test('leaves Team Setup operations to the RealTimeX Loops skill', () => {
+  const teamSetup = [
+    ['/cli/list-team-templates', 'get', 'listTeamTemplates'],
+    ['/cli/propose-project', 'post', 'proposeProject'],
+    ['/cli/start-project-loop', 'post', 'startProjectLoop'],
+    ['/cli/get-setup-proposal/{id}', 'get', 'getSetupProposal'],
+    ['/cli/withdraw-setup-proposal/{id}', 'post', 'withdrawSetupProposal'],
+  ];
+  const paths = {
+    '/cli/list-workspaces': { get: operation('listWorkspaces', 'Workspaces') },
+  };
+  for (const [pathname, method, operationId] of teamSetup) {
+    paths[pathname] = { [method]: operation(operationId, 'Team Setup') };
+  }
+
+  const { domains, pluginOwned } = assignOperationsToDomains({ paths });
+
+  assert.deepEqual(
+    pluginOwned.map(({ operationId, owner }) => [operationId, owner]),
+    teamSetup.map(([, , operationId]) => [operationId, 'com.realtimex.loops/realtimex-loop'])
+  );
+  assert.deepEqual(
+    [...domains.values()].flat().map(({ operationId }) => operationId),
+    ['listWorkspaces']
+  );
+  const sdkSkillNames = [ROUTER_SKILL.name, ...DOMAIN_SKILLS.map(({ name }) => name)];
+  assert.ok(!sdkSkillNames.includes('realtimex-loop'));
+});
+
 test('fails generation when a Memory operation also carries an SDK skill tag', () => {
   assert.throws(
     () =>
