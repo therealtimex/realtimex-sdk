@@ -250,6 +250,15 @@ export const PLUGIN_SKILL_OWNERS = [
     skill: 'realtimex-loop',
     tags: ['Team Setup'],
   },
+  // realtimex-ai-app#3963: Database Backups (get-database-backup-status,
+  // list-database-backups, propose-database-backup,
+  // propose-database-backup-delete) is documented by the moderator plugin's
+  // local realtimex-database-backups skill.
+  {
+    pluginId: 'com.realtimex.moderator-sdk',
+    skill: 'realtimex-database-backups',
+    tags: ['Database Backups'],
+  },
 ];
 
 const OPERATION_DOMAIN_OVERRIDES = {
